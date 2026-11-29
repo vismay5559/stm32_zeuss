@@ -594,9 +594,155 @@ static void test_a_real_change_still_gets_through(void)
     stand_still(100);
     s_imu.gyro[2] = 0.0f;
 
-    /* 0.6 rad/s for 100 ms is 0.06 rad; one held sample costs 0.0006. */
+    /* 0.6 rad/s for 100 ms is 0.06 rad. The first sample is held one sample,
+       then integrated over its own dt - late, not lost - so all of it counts. */
     float turned = yaw_now() - before;
-    CHECK(turned > 0.055f && turned < 0.065f, "turned %.4f rad, expected ~0.06", (double)turned);
+    CHECK(fabsf(turned - 0.06f) < 0.001f, "turned %.4f rad, expected 0.060", (double)turned);
+    CHECK(fusion_imu_rejected() == 0u, "%u samples of a real turn called glitches",
+          fusion_imu_rejected());
+}
+
+
+static float vel_z_now(void)
+{
+    nexus_state_t st;
+    memset(&st, 0, sizeof(st));
+    fusion_fill_state(&st);
+    return st.fused_vel[2];
+}
+
+/*
+ * What a failure means on the robot: the estimator throws away real foot
+ * strikes, and the velocity the policy walks on is wrong. The old filter held
+ * any accelerometer step over 3 m/s^2 - 59% of samples in the first second of
+ * every recorded walk - and the policy, fed that velocity in simulation, fell
+ * after 1.9 s. A foot strike is jagged: it rings, sample to sample, by tens
+ * of m/s^2. Every m/s^2 of it must reach the velocity.
+ */
+static void test_a_foot_strike_is_integrated_in_full(void)
+{
+    printf("a jagged foot strike on the accelerometer reaches the velocity, all of it\n");
+    fixtures_reset();
+    fusion_init();
+    stand_still(500);
+
+    /* No contact during the strike, so nothing but the IMU moves velocity. */
+    for (int i = 0; i < 5; i++) { age_all_joints(0); tick(1, 0u); }
+    float before = vel_z_now();
+
+    static const float strike[] = { 20.0f, 5.0f, 25.0f, 8.0f, 18.0f, -6.0f, 12.0f };
+    float sum = 0.0f;
+    for (unsigned i = 0; i < sizeof(strike) / sizeof(strike[0]); i++)
+    {
+        s_imu.accel[2] = 9.81f + strike[i];
+        sum += strike[i];
+        age_all_joints(0);
+        tick(1, 0u);
+    }
+    s_imu.accel[2] = 9.81f;
+    age_all_joints(0);
+    tick(1, 0u);
+
+    /* 82 m/s^2 summed over 1 ms samples: 0.082 m/s up. */
+    float dv = vel_z_now() - before, want = sum * 1e-3f;
+    CHECK(fabsf(dv - want) < 0.002f, "the strike moved velocity %.4f m/s, expected %.4f",
+          (double)dv, (double)want);
+}
+
+/*
+ * What a failure means on the robot: a leg swinging through takes the torso's
+ * rotation rate from 0 to 1.5 rad/s in a few samples, each step past the
+ * glitch threshold. Called glitches, those samples are smoothed away and the
+ * attitude the policy sees lags the real one.
+ *
+ * Measured on yaw because nothing but the gyro moves yaw: roll and pitch are
+ * also pulled by the accelerometer and the legs, and half a second after
+ * start, with the filter still carrying its 30 deg of initial doubt, that
+ * pull is large enough to hide what the gyro integrated.
+ *
+ * The peak lasts three samples. A peak of ONE sample - up 0.5 and straight
+ * back down - is exactly a glitch's shape and is smoothed as one; no test that
+ * looks one sample ahead can do otherwise, and what it costs is bounded by the
+ * leap times one sample (0.0005 rad here). Neither the recorded walks nor the
+ * simulated one contain such a gyro peak.
+ */
+static void test_a_fast_real_rotation_is_not_a_glitch(void)
+{
+    printf("a fast real turn (0.5 rad/s per sample, past the threshold) is all taken\n");
+    fixtures_reset();
+    fusion_init();
+    stand_still(500);
+    float before = yaw_now();
+    uint32_t rej0 = fusion_imu_rejected();
+
+    static const float rate[] = { 0.5f, 1.0f, 1.5f, 1.5f, 1.5f, 1.0f, 0.5f };
+    float sum = 0.0f;
+    for (unsigned i = 0; i < sizeof(rate) / sizeof(rate[0]); i++)
+    {
+        s_imu.gyro[2] = rate[i];
+        sum += rate[i];
+        age_all_joints(0);
+        tick(1, (uint8_t)ALL_SWITCHES);
+    }
+    s_imu.gyro[2] = 0.0f;
+    stand_still(5);
+
+    /* 7.5 rad/s summed over 1 ms samples: 0.0075 rad. */
+    float turned = yaw_now() - before;
+    CHECK(fabsf(turned - sum * 1e-3f) < 0.0002f, "turned %.5f rad, expected %.5f",
+          (double)turned, (double)(sum * 1e-3f));
+    CHECK(fusion_imu_rejected() - rej0 == 0u, "%u real samples called glitches",
+          fusion_imu_rejected() - rej0);
+}
+
+/*
+ * What a failure means on the robot: the 1 kHz loop overruns. A prediction
+ * is most of the estimator's 0.41 ms; resolving a held sample yields two at
+ * once, and running both in one tick is ~0.8 ms of estimator in a 1 ms loop -
+ * on exactly the ticks after the torso's rotation changes fastest.
+ *
+ * Fed at the IMU's real cadence (a sample on 2 ticks in 5: 400 Hz) through a
+ * glitch and a fast real turn, no tick may run two, and none may be lost.
+ */
+static void test_never_two_predictions_in_one_tick(void)
+{
+    printf("at 400 Hz, through a glitch and a fast turn: one prediction a tick at most\n");
+    fixtures_reset();
+    fusion_init();
+    stand_still(500);
+    float before = yaw_now();
+    uint32_t rej0 = fusion_imu_rejected();
+
+    /* gyro z per IMU sample; 9.5 is a glitch, the 0.5..1.5 ramp is real */
+    static const float rate[] = { 0.0f, 9.5f, 0.0f, 0.0f, 0.5f, 1.0f, 1.5f, 1.5f, 1.5f,
+                                  1.0f, 0.5f, 0.0f, 0.0f, 0.0f, 0.0f };
+    static const uint8_t cadence[5] = { 1, 0, 1, 0, 0 };
+    float want = 0.0f, last_us = 0.0f;
+    unsigned k = 0;
+    for (int t = 0; k < sizeof(rate) / sizeof(rate[0]); t++)
+    {
+        uint8_t sample = cadence[t % 5];
+        if (sample)
+        {
+            s_imu.gyro[2] = rate[k];
+            /* each sample counts over the interval that ends at it; the
+               glitch counts as the midpoint of its neighbours, 0 */
+            if (k > 0) { want += (rate[k] == 9.5f ? 0.0f : rate[k]) * ((float)(s_now_us + 1000u) - last_us) * 1e-6f; }
+            last_us = (float)(s_now_us + 1000u);
+            k++;
+        }
+        age_all_joints(0);
+        tick(sample, (uint8_t)ALL_SWITCHES);
+    }
+    for (int t = 0; t < 5; t++) { age_all_joints(0); tick(0, (uint8_t)ALL_SWITCHES); }
+
+    float turned = yaw_now() - before;
+    CHECK(fusion_max_predicts_per_tick() == 1u, "a tick ran %u predictions",
+          (unsigned)fusion_max_predicts_per_tick());
+    CHECK(fabsf(turned - want) < 0.0002f, "turned %.5f rad, expected %.5f",
+          (double)turned, (double)want);
+    CHECK(fusion_imu_rejected() - rej0 == 1u, "%u glitches, expected the one",
+          fusion_imu_rejected() - rej0);
 }
 
 /*
@@ -679,6 +825,9 @@ int main(void)
     test_a_single_garbled_imu_sample_is_ignored();
     test_contact_updates_run_on_new_frames_not_on_age_zero();
     test_a_real_change_still_gets_through();
+    test_a_foot_strike_is_integrated_in_full();
+    test_a_fast_real_rotation_is_not_a_glitch();
+    test_never_two_predictions_in_one_tick();
     test_a_short_dropout_does_not_restart();
     test_quat_only_frames_do_not_propagate();
     test_inertial_frames_do_propagate();

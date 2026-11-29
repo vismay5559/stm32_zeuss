@@ -85,17 +85,38 @@
  * tools/replay). The filter integrated every one as real motion - 12.5 rad/s
  * for 2.5 ms is an 1.8 deg turn that the feet then had to fight.
  *
- * Real motion changes smoothly from sample to sample; a glitch disagrees with
- * the samples on both sides. So a sample that steps further than this from
- * the last good one is HELD for one sample: if the next agrees with it, the
- * change was real and is taken, 2.5 ms late; if the next agrees with the last
- * good one, it was a glitch and is dropped. Never more than IMU_MAX_HELD in a
- * row, so a genuine violent change cannot be locked out. Standing, the largest
- * real step was 0.035 rad/s and 0.12 m/s^2.
+ * A glitch has a shape: one sample leaps away and the very next is back where
+ * the one before it was. So a gyro sample that steps further than
+ * IMU_GYRO_STEP from the last is HELD, not integrated, until the next sample
+ * arrives. If every axis that leapt has come back to within IMU_SPIKE_RETURN
+ * of the leap, it was a glitch, and those axes are replaced by the midpoint of
+ * the samples on either side. Otherwise the change was real. Either way the
+ * held sample IS then integrated, over its own dt, 2.5 ms late: nothing is
+ * ever thrown away, so a real fast motion costs latency, never motion.
+ *
+ * GYRO ONLY, and that is the lesson of 2026-11-29. This used to hold any
+ * sample that stepped more than 0.4 rad/s or 3 m/s^2 from the last one
+ * believed, and propagate with the OLD sample in its place - tuned on a robot
+ * standing still, where the largest real step was 0.035 rad/s and 0.12 m/s^2.
+ * Walking, every foot strike steps the accelerometer by more than that: in the
+ * first second of the recorded walks it held 59% of accelerometer samples,
+ * the median step was 3.6 m/s^2 and the largest 53. Each held sample became a
+ * missing piece of real acceleration, and the velocity the policy walks on
+ * was off by 0.13 m/s (median, firmware estimator on a simulated walk with
+ * perfect sensors; 0.01 m/s without the filter). In simulation the policy
+ * fell after 1.9 s on that velocity and walked the full 10 s without it.
+ *
+ * The accelerometer has no filter because it needs none and cannot have a
+ * good one. Its glitches (3 to 9 m/s^2 off, for one 2.5 ms sample) are smaller
+ * than a footstep, so no step test can tell them apart, and the harm one does
+ * is a 0.02 m/s velocity error that the next contact update takes back out. A
+ * gyro glitch is the dangerous one - 12.5 rad/s for 2.5 ms is a 1.8 deg tilt
+ * that nothing corrects quickly - and the gyro, unlike the accelerometer, is
+ * smooth while walking: on the recorded walks and the simulated one this test
+ * flags no gyro sample at all, and standing it catches the glitches above.
  */
-#define IMU_GYRO_STEP    0.4f    /* rad/s per sample  */
-#define IMU_ACCEL_STEP   3.0f    /* m/s^2 per sample  */
-#define IMU_MAX_HELD     3u
+#define IMU_GYRO_STEP     0.4f   /* rad/s between consecutive samples       */
+#define IMU_SPIKE_RETURN  0.2f   /* "came back": within 20% of the leap      */
 
 /* ===================================================================== */
 /*  JOINT NOISE                                                           */
@@ -133,11 +154,27 @@ static uint8_t  s_ground_anchored;     /* has the z datum been established?   */
 static uint32_t s_converged_ticks;
 static uint32_t s_free_ticks;          /* ticks with no contact in the filter */
 
-/* The IMU glitch filter (IMU_GYRO_STEP). */
-static float    s_good_w[3], s_good_a[3];   /* last sample believed            */
-static float    s_held_w[3], s_held_a[3];   /* a suspect waiting for a second  */
-static uint8_t  s_have_good, s_have_held, s_n_held;
+/* The gyro glitch filter (IMU_GYRO_STEP), and the queue it feeds. */
+static float    s_last_w[3];                /* gyro of the last sample judged  */
+static float    s_held_w[3], s_held_a[3];   /* a leap waiting for the next one */
+static float    s_held_dt;
+static uint8_t  s_have_last, s_have_held;
 static uint32_t s_imu_rejected;
+
+/*
+ * Judged samples waiting to be integrated, oldest first - see imu_take_one.
+ * Two can be judged at once (a held sample and the one that resolved it), and
+ * samples arrive at most every other tick, so three is never full in practice.
+ */
+#define IMU_QUEUE  3u
+typedef struct { float w[3], a[3], dt; } imu_entry_t;
+static imu_entry_t s_queue[IMU_QUEUE];
+static uint8_t     s_queue_head, s_queue_n;
+
+#ifdef NEXUS_HOSTTEST
+static uint8_t s_predicts_now, s_predicts_max;
+uint8_t fusion_max_predicts_per_tick(void) { return s_predicts_max; }
+#endif
 static uint8_t  s_status;
 
 /* ------------------------------------------------------------------ */
@@ -155,58 +192,140 @@ void fusion_init(void)
     s_converged_ticks = 0;
     s_ground_anchored = 0;
     s_free_ticks      = 0;
-    s_have_good = s_have_held = s_n_held = 0;
+    s_have_last = s_have_held = 0;
+    s_held_dt         = 0.0f;
+    s_queue_head = s_queue_n = 0;
+#ifdef NEXUS_HOSTTEST
+    s_predicts_now = s_predicts_max = 0;
+#endif
     s_imu_rejected    = 0;
     s_status          = NEXUS_FUSION_INVALID;
 }
 
-static uint8_t near3(const float a[3], const float b[3], float tol)
+static void imu_integrate(const imu_entry_t *e)
 {
-    return (fabsf(a[0] - b[0]) <= tol) && (fabsf(a[1] - b[1]) <= tol) &&
-           (fabsf(a[2] - b[2]) <= tol);
-}
-
-static uint8_t near_both(const float w[3], const float a[3],
-                         const float rw[3], const float ra[3])
-{
-    return near3(w, rw, IMU_GYRO_STEP) && near3(a, ra, IMU_ACCEL_STEP);
+    inekf_real_t w[3], a[3];
+    for (int i = 0; i < 3; i++)
+    {
+        w[i] = (inekf_real_t)e->w[i];
+        a[i] = (inekf_real_t)e->a[i];
+    }
+    inekf_predict(&s_f, w, a, (inekf_real_t)e->dt);
+#ifdef NEXUS_HOSTTEST
+    if (++s_predicts_now > s_predicts_max) { s_predicts_max = s_predicts_now; }
+#endif
 }
 
 /*
- * The sample to propagate with, glitches removed - see IMU_GYRO_STEP. Writes
- * the believed gyro and accelerometer into w_out / a_out.
+ * Integrate the oldest judged sample, if there is one. Called once a tick,
+ * so a tick never runs more than one prediction.
+ *
+ * That limit is the reason for the queue. A prediction is most of the
+ * estimator's 0.41 ms (app.c), and resolving a held sample produces two
+ * judged samples at once - the held one and the one that resolved it.
+ * Integrating both in that tick would be ~0.8 ms of estimator in a 1 ms loop.
+ * Instead the second waits for the next tick; inertial samples arrive at most
+ * every other tick, so there is always an idle one to take it.
  */
-static void imu_believe(const float w[3], const float a[3], float w_out[3], float a_out[3])
+static void imu_take_one(void)
 {
-    if (!s_have_good || near_both(w, a, s_good_w, s_good_a))
+    if (s_queue_n == 0u)
     {
-        /* Normal, or the very first sample. */
-        memcpy(s_good_w, w, sizeof(s_good_w));
-        memcpy(s_good_a, a, sizeof(s_good_a));
-        s_have_good = 1u;
-        s_have_held = 0u;
-        s_n_held    = 0u;
+        return;
     }
-    else if ((s_have_held && near_both(w, a, s_held_w, s_held_a)) || (s_n_held >= IMU_MAX_HELD))
+    imu_integrate(&s_queue[s_queue_head]);
+    s_queue_head = (uint8_t)((s_queue_head + 1u) % IMU_QUEUE);
+    s_queue_n--;
+}
+
+/* A sample judged believable (or corrected), queued to be integrated. */
+static void imu_judged(const float w[3], const float a[3], float dt)
+{
+    if (s_queue_n == IMU_QUEUE)
     {
-        /* Two in a row agree on the new value (or it has been held long
-           enough): the change is real. */
-        memcpy(s_good_w, w, sizeof(s_good_w));
-        memcpy(s_good_a, a, sizeof(s_good_a));
-        s_have_held = 0u;
-        s_n_held    = 0u;
+        imu_take_one();        /* cannot happen at 400 Hz; never drop one */
     }
-    else
+    imu_entry_t *e = &s_queue[(s_queue_head + s_queue_n) % IMU_QUEUE];
+    memcpy(e->w, w, sizeof(e->w));
+    memcpy(e->a, a, sizeof(e->a));
+    e->dt = dt;
+    s_queue_n++;
+
+    memcpy(s_last_w, w, sizeof(s_last_w));
+    s_have_last = 1u;
+}
+
+/*
+ * The held sample, now that the next one is here to judge it (IMU_GYRO_STEP).
+ * next == NULL means there is no next to judge by - a gap in the stream - so
+ * it is taken as it came: a held sample is never dropped.
+ */
+static void imu_resolve_held(const float next_w[3])
+{
+    if (!s_have_held)
     {
-        /* A step from the last good sample that nothing has confirmed yet. */
+        return;
+    }
+    s_have_held = 0u;
+
+    float w[3];
+    memcpy(w, s_held_w, sizeof(w));
+
+    if (next_w != NULL)
+    {
+        uint8_t returned = 1u;
+
+        for (int i = 0; i < 3; i++)
+        {
+            float leap = fabsf(s_held_w[i] - s_last_w[i]);
+
+            if ((leap > IMU_GYRO_STEP) &&
+                (fabsf(next_w[i] - s_last_w[i]) > IMU_SPIKE_RETURN * leap))
+            {
+                returned = 0u;     /* this axis stayed where it leapt: real */
+            }
+        }
+        if (returned)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                if (fabsf(s_held_w[i] - s_last_w[i]) > IMU_GYRO_STEP)
+                {
+                    w[i] = 0.5f * (s_last_w[i] + next_w[i]);
+                }
+            }
+            s_imu_rejected++;
+        }
+    }
+    imu_judged(w, s_held_a, s_held_dt);
+}
+
+/*
+ * One new inertial sample, dt seconds after the last: judge the one held
+ * before it, then queue this one - or hold it, if it leapt.
+ */
+static void imu_sample(const float w[3], const float a[3], float dt)
+{
+    imu_resolve_held(w);
+
+    uint8_t leapt = 0u;
+    for (int i = 0; i < 3; i++)
+    {
+        if (s_have_last && (fabsf(w[i] - s_last_w[i]) > IMU_GYRO_STEP))
+        {
+            leapt = 1u;
+        }
+    }
+
+    if (leapt)
+    {
         memcpy(s_held_w, w, sizeof(s_held_w));
         memcpy(s_held_a, a, sizeof(s_held_a));
+        s_held_dt   = dt;
         s_have_held = 1u;
-        s_n_held++;
-        s_imu_rejected++;
+        return;
     }
-    memcpy(w_out, s_good_w, sizeof(s_good_w));
-    memcpy(a_out, s_good_a, sizeof(s_good_a));
+    imu_judged(w, a, dt);
 }
 
 uint32_t fusion_imu_rejected(void)
@@ -496,6 +615,9 @@ void fusion_tick(const imu_sample_t *imu,
                  uint32_t now_us)
 {
     /* ---- 1. predict, but only on a genuinely new INERTIAL sample ----- */
+#ifdef NEXUS_HOSTTEST
+    s_predicts_now = 0;
+#endif
 
     /*
      * Both the accelerometer and the gyro must have moved on. The shared
@@ -524,16 +646,14 @@ void fusion_tick(const imu_sample_t *imu,
                inject a huge spurious motion, so skip and resynchronise. */
             if ((d_us > 200u) && (d_us < 50000u))
             {
-                float wb[3], ab[3];
-                imu_believe(imu->gyro, imu->accel, wb, ab);
-
-                inekf_real_t w[3], a[3];
-                for (int i = 0; i < 3; i++)
-                {
-                    w[i] = (inekf_real_t)wb[i];
-                    a[i] = (inekf_real_t)ab[i];
-                }
-                inekf_predict(&s_f, w, a, (inekf_real_t)d_us * 1e-6);
+                imu_sample(imu->gyro, imu->accel, (float)d_us * 1e-6f);
+            }
+            else
+            {
+                /* A gap: nothing to judge a held sample by, and the next
+                   sample must not be judged against one from before it. */
+                imu_resolve_held(NULL);
+                s_have_last = 0u;
             }
         }
 
@@ -544,6 +664,9 @@ void fusion_tick(const imu_sample_t *imu,
     {
         s_imu_idle++;
     }
+
+    /* At most one prediction a tick: see imu_take_one. */
+    imu_take_one();
 
     /* ---- 2. contact events and updates ------------------------------- */
 
@@ -713,11 +836,20 @@ void fusion_fill_state(nexus_state_t *st)
     }
 
     /*
-     * Foot height in the world: the LOWER of toe and heel, each being body
-     * position plus its offset rotated out of the body frame. Since
-     * fused_pos[2] is anchored so the first contact sits at z = 0, this reads
-     * as height above the stance ground - 0 for a planted foot however it is
-     * tilted, positive for a lifted one.
+     * Foot height in the filter's world: body height plus the contact point's
+     * offset rotated out of the body frame. anchor_ground puts the first
+     * contact at z = 0, so a planted foot starts at 0 - but only STARTS there.
+     *
+     * Absolute height is unobservable (see CONV_VEL_VAR), and each new
+     * contact is anchored wherever the filter then believes it is, so the
+     * world's ground drifts step by step: 7 cm low after 6 s of a simulated
+     * walk with perfect sensors, and with no contact at all (both centre
+     * switches open, which is most of a real stride) nothing holds it. What
+     * IS exact is everything relative: foot_z[i] - min(foot_z) and
+     * pelvis_z - min(foot_z) are pure leg kinematics and the filter's tilt,
+     * and the drift cancels out of both. Use them that way - the policy's
+     * obs_adapter does - and never read foot_z alone as "height above the
+     * floor".
      *
      * Table order is right then left; leg 0 is left internally.
      */

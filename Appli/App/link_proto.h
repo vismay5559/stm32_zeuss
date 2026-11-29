@@ -280,7 +280,11 @@ typedef struct __attribute__((packed))
                                                     [0] left, [1] right         */
     float foot_z[2];                         /* 176 m, world. [0] right,
                                                     [1] left. Forward kinematics
-                                                    through the fused pose.     */
+                                                    through the fused pose. The
+                                                    world's ground DRIFTS: only
+                                                    differences are exact - use
+                                                    foot_z - min(foot_z)
+                                                    (fusion.c fusion_fill_state) */
     float phase;                             /* 184 0..1 gait clock. 0 = start
                                                     of stance, 1 = end of the
                                                     full leg trajectory.        */

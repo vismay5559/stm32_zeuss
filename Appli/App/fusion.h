@@ -68,8 +68,16 @@ void fusion_fill_state(nexus_state_t *st);
  */
 uint8_t fusion_status(void);
 
-/* IMU samples held back as glitches since fusion_init() - see fusion.c. */
+/* Gyro samples judged glitches and smoothed since fusion_init() - see
+   IMU_GYRO_STEP in fusion.c. */
 uint32_t fusion_imu_rejected(void);
+
+#ifdef NEXUS_HOSTTEST
+/* The most predictions any one tick has run since fusion_init. The loop's
+   timing assumes 1: a second costs ~0.4 ms of a 1 ms tick (fusion.c
+   imu_take_one). Host tests only. */
+uint8_t fusion_max_predicts_per_tick(void);
+#endif
 
 /*
  * How many consecutive ticks the estimate has been converged, for

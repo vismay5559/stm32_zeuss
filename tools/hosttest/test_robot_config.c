@@ -387,9 +387,16 @@ static void test_the_imu_mounting_is_one_rotation_written_twice(void)
     }
     roll  = atan2f(g[1], g[2]) * 57.29578f;
     pitch = atan2f(-g[0], sqrtf(g[1] * g[1] + g[2] * g[2])) * 57.29578f;
+    /* Built from these two positions, the table read this as pitch +16, roll
+       0. Levelled against a level on the torso since (tools/imu_level.py,
+       which writes the expected values below), it reads what that level
+       implies instead: about 4 deg more pitch and 2.4 deg of roll. The two
+       references disagree by that much; the next held measurement says which
+       was right. The message gives the numbers, not a guess at them, so a
+       re-levelling never leaves it stale. */
     CHECK(fabsf(roll - (-2.39f)) < 0.1f && fabsf(pitch - (+20.33f)) < 0.2f,
-          "tipped forward 16 deg reads roll %.2f pitch %.2f, expected 0 and +16",
-          (double)roll, (double)pitch);
+          "tipped forward reads roll %.2f pitch %.2f, not what the levelled table "
+          "predicts (the values in this CHECK)", (double)roll, (double)pitch);
 
     /* The quaternion is R_chip_body = R^T. Its matrix must match entry for
        entry; one sign typed wrong in either is a 180-degree disagreement. */

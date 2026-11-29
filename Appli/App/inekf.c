@@ -190,18 +190,15 @@ void inekf_predict(inekf_t *f, const inekf_real_t *omega,
     lg_matn_set_block3_scaled(Phi, INEKF_IDX_V,   INEKF_IDX_BA, RG1, -dt);
     lg_matn_set_block3_scaled(Phi, INEKF_IDX_P,   INEKF_IDX_BA, RG2, -dt * dt);
 
-    /* v_next / p_next enter the gyro-bias coupling terms. */
-    inekf_real_t v_next[3], p_next[3];
-    lg_mat3_vec(acc, RG1, a);
-    for (int i = 0; i < 3; i++)
-    {
-        v_next[i] = v_old[i] + acc[i] * dt;
-    }
-    lg_mat3_vec(acc, RG2, a);
-    for (int i = 0; i < 3; i++)
-    {
-        p_next[i] = p_old[i] + v_old[i] * dt + acc[i] * dt * dt;
-    }
+    /*
+     * v_next / p_next enter the gyro-bias coupling terms: the PROPAGATED
+     * velocity and position, which is exactly what f->v and f->p now hold.
+     * They used to be recomputed here without gravity's g*dt and g*dt^2/2 -
+     * 0.025 m/s and 31 um per 2.5 ms sample, small, but a velocity that is
+     * not the one the filter just propagated.
+     */
+    const inekf_real_t *v_next = f->v;
+    const inekf_real_t *p_next = f->p;
 
     /* Psi1 = (a)_x Gamma2(-w dt) dt^2 ,  Psi2 = (a)_x Gamma3(-w dt) dt^3 */
     inekf_real_t nphi[3] = { -phi[0], -phi[1], -phi[2] };
