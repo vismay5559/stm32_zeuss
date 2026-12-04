@@ -458,6 +458,8 @@ void app_init(void)
 
     printf("APPLI: mode %s, protocol v%u\r\n",
            NEXUS_MODE_NAME, (unsigned)NEXUS_PROTO_VERSION);
+    printf("APPLI: stored gait %s, stride %.3f s\r\n",
+           GAIT_NAME, (double)GAIT_CYCLE_S);
 
     /* Read RCC_RSR before anything else can clear it - a board that has been
        quietly rebooting itself mid-run must say so on the very next line. */

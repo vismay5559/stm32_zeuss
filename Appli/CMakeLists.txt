@@ -97,6 +97,32 @@ set(STM32_MCU_FLAGS  "-mcpu=cortex-m7 -mfpu=fpv5-d16 -mfloat-abi=hard " )
 
 #Linker options
 set(STM32_LINKER_SCRIPT stm32h7rsxx_ROMxspi2.ld)
+# Which stored gait the board plays: one folder under App/gait/, each holding a
+# generated gait_ref.c/.h with the same API.
+#
+#   hardcoded  the mechanical lead's designed gait (tools/gen_gait_hardcoded.py),
+#              walked with GAIT HOLD / GAIT WALK. The RL policy refuses to
+#              enable with it - ref_angle is not its stride.
+#   rl         the stride the policy trained on (tools/gen_gait_from_library.py)
+#
+# Unlike NEXUS_MODE this has a default, and the ENVIRONMENT WINS over the cache:
+# a tree configured once keeps its cached value forever otherwise, and
+# NEXUS_GAIT=rl on the next build would be silently ignored - the board would
+# come up on the other gait with nothing said. The boot banner names the table
+# ("APPLI: stored gait ...") so a flashed board can always be asked.
+#
+#     NEXUS_GAIT=rl cmake --build build-robot      # or -DNEXUS_GAIT=rl
+if(DEFINED ENV{NEXUS_GAIT})
+    set(NEXUS_GAIT "$ENV{NEXUS_GAIT}" CACHE STRING "Stored gait: hardcoded or rl." FORCE)
+endif()
+set(NEXUS_GAIT "hardcoded" CACHE STRING "Stored gait: hardcoded or rl.")
+set_property(CACHE NEXUS_GAIT PROPERTY STRINGS hardcoded rl)
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/App/gait/${NEXUS_GAIT}/gait_ref.c")
+    message(FATAL_ERROR "NEXUS_GAIT=${NEXUS_GAIT}: no App/gait/${NEXUS_GAIT}/gait_ref.c "
+                        "- use hardcoded or rl")
+endif()
+message("NEXUS_GAIT: ${NEXUS_GAIT}")
+
 set(STM32_LINKER_OPTION  )
 
 # Set the project name
@@ -130,6 +156,7 @@ enable_language(C ASM)
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     App
+    App/gait/${NEXUS_GAIT}
 )
 
 # Add sources to executable
@@ -146,7 +173,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/zeus_kinematics.c
     App/inekf.c
     App/fusion.c
-    App/gait_ref.c
+    App/gait/${NEXUS_GAIT}/gait_ref.c
     App/test_leg_can.c
     App/test_leg_torque.c
     App/test_imu.c

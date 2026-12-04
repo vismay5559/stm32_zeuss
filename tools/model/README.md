@@ -84,3 +84,19 @@ Three real options, best first:
 
 The workflow already has the plumbing: set `WORKSPACE_TOKEN` and the step stops
 skipping.
+
+## The hard-coded gait workbook
+
+`hardcoded_gait.xlsx` is the mechanical lead's `Zeus_hardcoded_gait.xlsx`
+(received 2026-12-04), vendored byte for byte. `tools/gen_gait_hardcoded.py`
+reads only its "Right leg (firmware)" sheet and `T` from "Parameters", and
+writes `Appli/App/gait/hardcoded/gait_ref.c/.h`. The header carries the
+workbook's sha256, so CI's `--check` fails if either changes without the other.
+
+A new version of the gait:
+
+```bash
+cp ~/Downloads/<new workbook>.xlsx tools/model/hardcoded_gait.xlsx
+python3 tools/gen_gait_hardcoded.py     # refuses to write if a check fails
+tools/hosttest/run.sh                   # the envelope must still cover it
+```

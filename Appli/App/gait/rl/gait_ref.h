@@ -14,17 +14,23 @@
  * any other table invalidates the policy, and rl_policy_node refuses to enable
  * if ref_angle differs from the copy it carries.
  *
+ * Built only with NEXUS_GAIT=rl (Appli/CMakeLists.txt).
+ *
  * Rows are OUTPUT-side values, in the URDF sign convention. Scale them to each
  * drive's own turns (the ankle encoder sits on the motor) where the command is
  * sent, not here.
  *
  *   g_gait_turns  turns          position
  *   g_gait_vel    turns/s        velocity at nominal playback
- *   g_gait_tau    Nm             joint torque the optimiser solved for
+ *   g_gait_tau    Nm             joint torque the gait was solved with
  *
  * FOUR columns, not five: this robot has no ankle roll, so there is no
  * GAIT_COL_ANKLE_ROLL and nothing may index one.
  */
+
+/* Which table this is. app.c prints it at boot: the one place that says what
+   the board will walk, before anything moves. */
+#define GAIT_NAME        "rl z1_softland_tol05 v0.30"
 
 #define GAIT_COL_HIP_ROLL    0
 #define GAIT_COL_HIP_PITCH   1

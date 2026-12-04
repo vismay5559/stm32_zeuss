@@ -115,8 +115,8 @@ int16 in C wraps sign, turning maximum forward torque into maximum reverse.
 | `Boot/` | internal flash. Sets up XSPI2, maps the external flash, jumps. Rarely changes |
 | `Appli/App/` | **everything worth reading.** Every header opens with a plain description; `Appli/App/README.md` explains the vocabulary in non-specialist language |
 | `pi/` | the Python side, droppable onto any machine with pyserial. `nexus_proto.py` is **canonical**; `bench_monitor.py` is the no-ROS terminal view |
-| `tools/hosttest/` | 15 suites of pure host C, no hardware |
-| `tools/model/` | the **vendored** URDF and gait library, their sha256s, and `check_drift.sh` |
+| `tools/hosttest/` | 17 suites of pure host C, no hardware (the gait suites run once per stored gait) |
+| `tools/model/` | the **vendored** URDF, gait library and hard-coded gait workbook, their sha256s, and `check_drift.sh` |
 | `docs/` | PINOUT, the ODrive command reference, the CAN and zeroing procedures |
 
 Key files in `Appli/App/`:
@@ -129,7 +129,7 @@ Key files in `Appli/App/`:
 | `safety.c` | what is allowed to move, and why not |
 | `fusion.c`, `inekf.c`, `lie_group.c` | contact-aided right-invariant EKF (Hartley et al. 2019) |
 | `zeus_kinematics.c` + `_model.h` | forward kinematics and the exact Jacobian. **`_model.h` is GENERATED** |
-| `gait_ref.c/.h` | the stored gait. **GENERATED** |
+| `gait/<name>/gait_ref.c/.h` | the stored gaits, one folder each; `NEXUS_GAIT` picks which is built. **GENERATED** |
 | `act_odrive.c` | CAN to the drives, the interpolator, the feedforward |
 | `nexus_mode.h` | **which program the firmware is**: `NEXUS_MODE_ROBOT`, `_LEG_CAN`, `_LEG_TORQUE`, `_IMU` |
 | `test_leg_can.c` | the single-leg bench test. **The user leaves uncommitted edits here** |
@@ -202,7 +202,8 @@ Pinocchio's.
 | file | generator | source |
 |---|---|---|
 | `Appli/App/zeus_kinematics_model.h`, `tools/hosttest/zeus_kinematics_ref.h` | `tools/gen_kinematics.py` | `tools/model/zeus.urdf` |
-| `Appli/App/gait_ref.c/.h` | `tools/gen_gait_from_library.py` | `tools/model/gait_library.npz` |
+| `Appli/App/gait/rl/gait_ref.c/.h` | `tools/gen_gait_from_library.py` | `tools/model/gait_library.npz` |
+| `Appli/App/gait/hardcoded/gait_ref.c/.h` | `tools/gen_gait_hardcoded.py` | `tools/model/hardcoded_gait.xlsx` (sha256 in the header) |
 
 Both sources are **vendored** in `tools/model/` with their sha256 pinned beside
 them, because this repo is private and the generators then need nothing
@@ -214,9 +215,23 @@ workspace's, which is the one model check CI may not be able to do. Run it after
 pulling the workspace. `tools/model/README.md` has the refresh procedure — all
 four steps together, or CI fails.
 
+**Which gait the board walks is a build option, `NEXUS_GAIT`** (2026-12-04):
+
+| `NEXUS_GAIT` | table | stride | for |
+|---|---|---|---|
+| `hardcoded` (**default**) | the mechanical lead's designed "controlled fall" gait, `Zeus_hardcoded_gait.xlsx` | **0.538586 s** | GAIT HOLD / GAIT WALK, no policy. **The RL policy refuses to enable** - ref_angle is not its stride |
+| `rl` | the stride `z1_softland_tol05` trained on | 1.857507 s | START with the policy |
+
+    NEXUS_GAIT=rl cmake --build build-robot     # the environment beats the cache
+
+It sticks in the cache once set, so switch back explicitly. The boot banner
+says which is flashed: `APPLI: stored gait hardcoded controlled fall, stride
+0.539 s`. The hard-coded table carries 31% of the measured gearbox friction in
+its torque column, so `g_friction_ff_nm` must stay zero with it.
+
 **`tools/gen_gait.py` and `tools/gen_gait_sheet_select.py` are LEGACY**: they
-built the old 1.26 s `final_humangait.xlsx` gait. The live gait comes from the
-policy's library at a **1.857507 s** stride. Do not regenerate with them.
+built the old 1.26 s `final_humangait.xlsx` gait and still write to the old
+`Appli/App/gait_ref.c`, which is no longer built. Do not regenerate with them.
 
 ## The five things that will bite you
 

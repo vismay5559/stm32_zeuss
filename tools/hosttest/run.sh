@@ -64,7 +64,7 @@ run_suite() {
     done
 
     echo "=== building $name ==="
-    if ! $CC $CFLAGS -o "$bin" "$@" $LDLIBS 2>&1; then
+    if ! $CC $CFLAGS ${SUITE_CFLAGS:-} -o "$bin" "$@" $LDLIBS 2>&1; then
         echo "  BUILD FAILED"
         fail=1
         return
@@ -99,9 +99,16 @@ run_suite test_inekf \
     "$APP/inekf.c" \
     "$APP/lie_group.c"
 
-run_suite test_gait_ref \
-    "$HERE/test_gait_ref.c" \
-    "$APP/gait_ref.c"
+# Every stored gait the firmware can be built with (NEXUS_GAIT, one folder
+# each under Appli/App/gait/) gets the gait suites - not only the default.
+# A table that is only tested while it is NOT the one selected is a table
+# that fails for the first time on the robot, the day someone switches back.
+for gait_dir in "$APP"/gait/*/; do
+    gait="$(basename "$gait_dir")"
+    SUITE_CFLAGS="-I$gait_dir" run_suite "test_gait_ref_$gait" \
+        "$HERE/test_gait_ref.c" \
+        "$gait_dir/gait_ref.c"
+done
 
 run_suite test_health \
     "$HERE/test_health.c" \
@@ -141,10 +148,14 @@ run_suite test_fusion \
     "$APP/zeus_kinematics.c" \
     "$APP/robot_config.c"
 
-run_suite test_robot_config \
-    "$HERE/test_robot_config.c" \
-    "$APP/robot_config.c" \
-    "$APP/gait_ref.c"
+# The command envelope must cover every stored gait, for the same reason.
+for gait_dir in "$APP"/gait/*/; do
+    gait="$(basename "$gait_dir")"
+    SUITE_CFLAGS="-I$gait_dir" run_suite "test_robot_config_$gait" \
+        "$HERE/test_robot_config.c" \
+        "$APP/robot_config.c" \
+        "$gait_dir/gait_ref.c"
+done
 
 run_suite test_watchdog \
     "$HERE/test_watchdog.c" \

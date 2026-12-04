@@ -125,12 +125,14 @@ jobs:
           fi
           echo "tables, model and pin all agree ($want)"
 
-      # The gait tables are generated from the vendored gait_library.npz, and
-      # the policy refuses to enable if ref_angle differs from its own copy of
-      # that stride by more than a degree. A hand-edited table, or one from a
-      # different speed row, is therefore a robot that will not arm.
-      - name: Gait tables match the vendored library
+      # Both stored gaits are generated, and checked against their sources.
+      # rl: from the vendored gait_library.npz - the policy refuses to enable
+      # if ref_angle differs from its own copy of that stride by more than a
+      # degree, so a hand-edited table is a robot that will not arm.
+      # hardcoded: from the vendored workbook, whose sha256 the header carries.
+      - name: Gait tables match their sources
         run: |
+          python3 tools/gen_gait_hardcoded.py --check
           want=$(cat tools/model/gait_library.sha256)
           have=$(sha256sum tools/model/gait_library.npz | cut -d' ' -f1)
           if [ "$want" != "$have" ]; then

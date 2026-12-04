@@ -1,8 +1,12 @@
 /*
  * Host test for gait_ref.c - the reference walk.
  *
- * The table is generated (tools/gen_gait.py), so its contents are not the
- * subject here. What is tested is the sampling around it: the phase wrap, the
+ * The table is generated, so its contents are not the subject here. This
+ * file is built once per stored gait (run.sh, one per Appli/App/gait/<name>):
+ * rl from tools/gen_gait_from_library.py, hardcoded from
+ * tools/gen_gait_hardcoded.py. Where a comment below quotes figures for "the
+ * table", they are the rl table's; the hard-coded one is smooth everywhere
+ * and passes the same bounds with room to spare. What is tested is the sampling around it: the phase wrap, the
  * interpolation, and the seam where the last row meets the first. A stride
  * that jumps at the seam is a robot that flinches once per step, and nothing
  * else in the system would report it.
