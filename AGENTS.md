@@ -219,7 +219,7 @@ four steps together, or CI fails.
 
 | `NEXUS_GAIT` | table | stride | for |
 |---|---|---|---|
-| `hardcoded` (**default**) | the mechanical lead's designed "controlled fall" gait, `Zeus_hardcoded_gait.xlsx` | **0.538586 s** | GAIT HOLD / GAIT WALK, no policy. **The RL policy refuses to enable** - ref_angle is not its stride |
+| `hardcoded` (**default**) | the mechanical lead's designed "controlled fall" gait for the Lower_4Dec model, `Zeus_hardcoded_gait_4dec.xlsx` (2026-12-05; replaced the first one, 0.539 s, designed on the previous model) | **0.828398 s** | GAIT HOLD / GAIT WALK, no policy. **The RL policy refuses to enable** - ref_angle is not its stride |
 | `rl` | the stride `z1_softland_tol05` trained on | 1.857507 s | START with the policy |
 
     cmake -DNEXUS_GAIT=rl build-robot && cmake --build build-robot
@@ -227,9 +227,12 @@ four steps together, or CI fails.
 It has to be a CONFIGURE (`cmake -D...`): `NEXUS_GAIT=rl cmake --build` on an
 already-configured tree never re-reads the option and quietly keeps the old
 gait. It sticks in the cache once set, so switch back the same way. The boot banner
-says which is flashed: `APPLI: stored gait hardcoded controlled fall, stride
-0.539 s`. The hard-coded table carries 31% of the measured gearbox friction in
-its torque column, so `g_friction_ff_nm` must stay zero with it.
+says which is flashed, down to the workbook's sha256 prefix: `APPLI: stored
+gait hardcoded controlled fall 090947a5, stride 0.828 s`. The hard-coded table
+carries 33% of the measured gearbox friction in its torque column, so
+`g_friction_ff_nm` must stay zero with it. It is walked with zero residual, so
+`test_robot_config` holds it 3 deg inside the envelope rather than adding the
+policy's residual (`GAIT_FOR_POLICY` in the generated header).
 
 **`tools/gen_gait.py` and `tools/gen_gait_sheet_select.py` are LEGACY**: they
 built the old 1.26 s `final_humangait.xlsx` gait and still write to the old

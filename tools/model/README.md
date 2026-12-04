@@ -87,8 +87,10 @@ skipping.
 
 ## The hard-coded gait workbook
 
-`hardcoded_gait.xlsx` is the mechanical lead's `Zeus_hardcoded_gait.xlsx`
-(received 2026-12-04), vendored byte for byte. `tools/gen_gait_hardcoded.py`
+`hardcoded_gait.xlsx` is the mechanical lead's `Zeus_hardcoded_gait_4dec.xlsx`
+(received 2026-12-05, designed on the Lower_4Dec URDF), vendored byte for byte.
+It replaced `Zeus_hardcoded_gait.xlsx` (2026-12-04, previous model), which is
+in git history at `a3bd4e8`. `tools/gen_gait_hardcoded.py`
 reads only its "Right leg (firmware)" sheet and `T` from "Parameters", and
 writes `Appli/App/gait/hardcoded/gait_ref.c/.h`. The header carries the
 workbook's sha256, so CI's `--check` fails if either changes without the other.

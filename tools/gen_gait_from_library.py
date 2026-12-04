@@ -129,7 +129,7 @@ any other table invalidates the policy, and rl_policy_node refuses to enable
 if ref_angle differs from the copy it carries.
 
 Built only with NEXUS_GAIT=rl (Appli/CMakeLists.txt).""",
-        T=T, turns=q[:, idx] / tp, vel=dq[:, idx] / tp, tau=tau[:, idx])
+        T=T, turns=q[:, idx] / tp, vel=dq[:, idx] / tp, tau=tau[:, idx], for_policy=True)
     return h, c, dict(row=row, T=T, n=q.shape[0], speed=speed)
 
 

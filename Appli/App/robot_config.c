@@ -232,8 +232,9 @@ const uint8_t g_joint_is_sea[NEXUS_NUM_JOINTS] = {
  * and what still has to be measured.
  *
  * Policy z1_softland_tol05, gait row v = 0.30 m/s, stride 1.857507 s.
- * The hard-coded gait (NEXUS_GAIT=hardcoded) is far smaller - every joint
- * stays at least 9.6 deg inside these - and test_robot_config checks both.
+ * The hard-coded gait (NEXUS_GAIT=hardcoded, 2026-12-05 workbook) is smaller -
+ * every joint stays at least 6.5 deg inside these, hip roll the closest - and
+ * test_robot_config checks both.
  */
 const joint_limit_t g_joint_limit[NEXUS_NUM_JOINTS] = {
     /* L hip_pitch   */ { -0.1107f, +0.1077f },   /* -39.8 .. +38.8 deg */

@@ -253,7 +253,22 @@ static void test_the_envelope_admits_everything_the_policy_may_ask(void)
                 hi = -t;
             }
 
+            /*
+             * The policy's residual applies only to a table it runs on. The
+             * hard-coded gait is walked with zero residual (the policy refuses
+             * it), so there the margin required is a plain 3 deg - room for a
+             * joint zeroed 1 deg out and tracking error, which is what would
+             * otherwise reach the envelope - rather than a residual that can
+             * never be sent. Added 2026-12-05: the 4 Dec hard-coded gait's
+             * hip roll reaches 5.5 deg, which plus the policy's 6.9 deg would
+             * pass 12.0 by 0.3 deg and fail a gait nothing can push there.
+             */
+#if GAIT_FOR_POLICY
             float res = act_scale_rad[slot] / tp;
+#else
+            float res = 3.0f / 360.0f;
+            (void)act_scale_rad;
+#endif
             float need_hi = hi + res;
             float need_lo = lo - res;
 

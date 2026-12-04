@@ -32,6 +32,12 @@
    the board will walk, before anything moves. */
 #define GAIT_NAME        "rl z1_softland_tol05 v0.30"
 
+/* 1: the RL policy was trained on this table and adds its residual to it.
+   0: walked with ZERO residual (GAIT HOLD / GAIT WALK) - the policy refuses it.
+   test_robot_config sizes its envelope check by this: the policy's full
+   residual on top of the gait only where a policy can ever send one. */
+#define GAIT_FOR_POLICY  1
+
 #define GAIT_COL_HIP_ROLL    0
 #define GAIT_COL_HIP_PITCH   1
 #define GAIT_COL_KNEE        2

@@ -42,7 +42,7 @@ def table(name: str, rows) -> str:
 
 
 def emit(*, generator: str, gait_name: str, source: str, source_sha: str,
-         detail: str, about: str, T: float, turns, vel, tau):
+         detail: str, about: str, T: float, turns, vel, tau, for_policy: bool):
     """(header text, C text). `about` is comment body, one ' * ' line each."""
     n = len(turns)
     if not (len(vel) == len(tau) == n) or any(len(r) != len(SLOTS)
@@ -83,6 +83,12 @@ def emit(*, generator: str, gait_name: str, source: str, source_sha: str,
 /* Which table this is. app.c prints it at boot: the one place that says what
    the board will walk, before anything moves. */
 #define GAIT_NAME        "{gait_name}"
+
+/* 1: the RL policy was trained on this table and adds its residual to it.
+   0: walked with ZERO residual (GAIT HOLD / GAIT WALK) - the policy refuses it.
+   test_robot_config sizes its envelope check by this: the policy's full
+   residual on top of the gait only where a policy can ever send one. */
+#define GAIT_FOR_POLICY  {1 if for_policy else 0}
 
 {cols}
 

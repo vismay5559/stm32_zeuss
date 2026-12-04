@@ -11,7 +11,8 @@ reason gait_library.npz is: a regeneration here and one in CI read the same
 bytes, and the header carries its sha256 so a changed workbook makes --check
 fail until the table is regenerated from it.
 
-WHAT THE GAIT IS (from the workbook's Instructions sheet, 2026-12-04). A gait
+WHAT THE GAIT IS (from the workbook's Instructions sheet; the figures below
+are the first workbook's, 2026-12-04 - the header states the current one's). A gait
 designed, not learned - joint angles by inverse kinematics on the URDF,
 torques by inverse dynamics with the URDF masses - so the robot can be walked
 with GAIT HOLD / GAIT WALK (zero residual, no policy). A "controlled fall":
@@ -161,6 +162,19 @@ def load(path: str):
     return T, out["turns"], out["vel"], out["tau"]
 
 
+def params(path: str) -> dict:
+    """The Parameters sheet as {name: float}, for the header's description.
+    Read again rather than threaded through load(): only the comment uses it."""
+    with zipfile.ZipFile(path) as z:
+        out = {}
+        for r in read_sheet(z, PARAM_SHEET):
+            try:
+                out[r.get("A")] = float(r.get("B"))
+            except (TypeError, ValueError):
+                pass
+        return out
+
+
 def check(T, turns, vel):
     dt = T / N
     for k, s in enumerate(gait_emit.SLOTS):
@@ -188,25 +202,31 @@ def main(argv=None) -> int:
 
     T, turns, vel, tau = load(a.src)
     check(T, turns, vel)
+    P = params(a.src)
+    missing = [k for k in ("lift", "lean", "fc") if k not in P]
+    if missing:
+        raise SystemExit(f"{PARAM_SHEET}: no {missing}")
 
     h, c = gait_emit.emit(
         generator="tools/gen_gait_hardcoded.py",
-        gait_name="hardcoded controlled fall",
+        # The workbook's sha256 prefix is in the name so the boot banner says
+        # WHICH hard-coded gait is flashed - there has been more than one.
+        gait_name=f"hardcoded controlled fall {gait_emit.sha256(a.src)[:8]}",
         source=os.path.basename(a.src),
         source_sha=gait_emit.sha256(a.src),
         detail=f"sheet '{TABLE_SHEET}', stride T = {T} s",
-        about="""The mechanical lead's DESIGNED gait - inverse kinematics and inverse
+        about=f"""The mechanical lead's DESIGNED gait - inverse kinematics and inverse
 dynamics on the URDF, no learning - for GAIT HOLD / GAIT WALK with zero
-residual. A controlled fall: 6.8 mm foot lift, duty 0.70, phase 0.95 is mid
-double support (the board's soft-start hold).
+residual. A controlled fall: {P['lift'] * 1000:.1f} mm foot lift, torso lean {math.degrees(P['lean']):+.1f} deg,
+phase 0.95 is mid double support (the board's soft-start hold).
 
-The torque column carries 31% of the measured gearbox friction, so the
+The torque column carries {P['fc'] * 100:.0f}% of the measured gearbox friction, so the
 firmware's own friction feed-forward (g_friction_ff_nm) must stay zero.
 
 The RL policy REFUSES to enable with this table: ref_angle is not its
 stride. Built with NEXUS_GAIT=hardcoded (the default); NEXUS_GAIT=rl puts the
 policy's stride back.""",
-        T=T, turns=turns, vel=vel, tau=tau)
+        T=T, turns=turns, vel=vel, tau=tau, for_policy=False)
 
     rc = gait_emit.write_or_check(OUT, OUT_REL, h, c, a.check)
     if a.check:
