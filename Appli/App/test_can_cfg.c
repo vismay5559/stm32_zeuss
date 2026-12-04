@@ -40,6 +40,7 @@
 #include "main.h"
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 extern FDCAN_HandleTypeDef hfdcan1;
 extern FDCAN_HandleTypeDef hfdcan2;
@@ -163,6 +164,69 @@ extern FDCAN_HandleTypeDef hfdcan2;
 #define EP_INPUT_MODE    390u
 #define WANT_CONTROL     3u     /* POSITION_CONTROL */
 #define WANT_INPUT       1u     /* PASSTHROUGH      */
+
+/*
+ * 1 = ZERO THE HIP ROLLS where they stand (node 2, on the buses in
+ * HR_BUS_MASK), and save. Asked for 2026-12-05: both hip rolls read off zero with the robot held
+ * in the zero pose. Hip roll reads a LOAD-side absolute SPI encoder
+ * (load_encoder 5 = spi_encoder0, robot_config.c "confirmed 2026-11-22"), one
+ * turn of it is one turn of the output, and the joint travels +/-16 deg - so,
+ * unlike the ankles, a zero set here survives a power cycle (docs/ZEROING.md).
+ *
+ * Per drive, refusing rather than guessing at every step:
+ *   1. print what the zero is made of: spi_encoder0.raw (0..1 of an output
+ *      turn) read 20 times, its status and error count, and the
+ *      pos_vel_mapper's config.offset, offset_valid, working_offset and scale,
+ *      plus pos_estimate. A raw spread over 0.5 deg is a noisy encoder, and a
+ *      zero taken from it would be wrong by the noise: nothing is written.
+ *   2. load_encoder must be 5, and the axis IDLE - save_configuration refuses
+ *      a running axis, and silently on this protocol.
+ *   3. Set_Absolute_Position(0): the drive's own set_abs_pos, which computes
+ *      the pos_vel_mapper offset from the raw reading. pos_estimate must then
+ *      read within 0.2 deg of zero. config.offset is what save_configuration
+ *      persists; if the drive put the new offset only in working_offset, it is
+ *      copied into config.offset with offset_valid, and read back.
+ *   4. save, wait for the reboot, read pos_estimate and config.offset again.
+ *      Only a value read after the restart came from flash.
+ *
+ * Also printed: how far the joint can be from zero at power-up before the
+ * raw reading wraps 1 -> 0. Past that the drive boots a full output turn
+ * off, so it must be comfortably more than the joint's 16 deg of travel.
+ *
+ * It moves nothing. The robot must be HELD in the zero pose while this runs:
+ * whatever pose it is in becomes zero.
+ */
+/*
+ * RUN 2026-12-05:
+ *   L hip_roll  raw 0.6615, 0.18 deg of jitter, read -3.08 deg -> zeroed,
+ *               SAVED, +0.009 deg from flash after its reboot (+0.029 after a
+ *               second one).
+ *   R hip_roll  raw exactly 0.000000 on all 20 reads: its load encoder is NOT
+ *               ANSWERING (an all-zero frame passes the AS5047P parity check,
+ *               so the drive flags nothing), and its "+11.52 deg" was the
+ *               stored offset alone. That run's spread check passed it - no
+ *               change looks like no noise - so its offset went -0.968 -> 0
+ *               and a save was sent, after which the drive did not come back
+ *               to the bus. The stage now refuses a raw reading that never
+ *               changes. Its zero is meaningless until the encoder answers;
+ *               then set HR_BUS_MASK to the right leg only and run this again.
+ */
+#define CANCFG_ZERO_HIP_ROLLS 0
+#define HR_BUS_MASK          0x2u   /* bit 0 = bus 0 (left), bit 1 = bus 1 (right) */
+#define HR_NODE              2u
+#define EP_CURRENT_STATE     232u
+#define EP_POS_ESTIMATE      234u
+#define EP_LOAD_ENCODER      294u
+#define EP_PVM_WORKING_OFF   453u
+#define EP_PVM_SCALE         457u
+#define EP_PVM_OFFSET_VALID  458u
+#define EP_PVM_OFFSET        459u
+#define EP_SPI0_STATUS       664u
+#define EP_SPI0_RAW          665u
+#define EP_SPI0_N_ERRORS     668u
+#define HR_RAW_SAMPLES       20u
+#define HR_RAW_SPREAD_MAX    (0.5f / 360.0f)
+#define HR_ZERO_TOL          (0.2f / 360.0f)
 
 /*
  * Right hip roll (bus 1 node 2) only: its current limits were 5 A soft /
@@ -763,6 +827,212 @@ static void fix_modes(void)
 }
 #endif
 
+#if CANCFG_DUMP && CANCFG_ZERO_HIP_ROLLS
+static float hr_f(uint32_t u) { float f; memcpy(&f, &u, sizeof(f)); return f; }
+static uint32_t hr_u(float f) { uint32_t u; memcpy(&u, &f, sizeof(u)); return u; }
+
+/* Read a float endpoint; NAN when the drive does not answer. */
+static float hr_read_f(FDCAN_HandleTypeDef *h, uint16_t ep)
+{
+    uint32_t v = 0u;
+    return sdo_read_u32(h, HR_NODE, ep, &v) ? hr_f(v) : __builtin_nanf("");
+}
+
+/* What makes up the zero, printed the same way before and after. */
+static void hr_print(FDCAN_HandleTypeDef *h, const char *when)
+{
+    uint32_t valid = 0u;
+    uint8_t  ok = sdo_read_u32(h, HR_NODE, EP_PVM_OFFSET_VALID, &valid);
+    float off  = hr_read_f(h, EP_PVM_OFFSET);
+    float work = hr_read_f(h, EP_PVM_WORKING_OFF);
+    float pos  = hr_read_f(h, EP_POS_ESTIMATE);
+    float raw  = hr_read_f(h, EP_SPI0_RAW);
+
+    printf("      %-7s raw %.6f  config.offset %+.6f (valid %s)  working_offset %+.6f\r\n"
+           "              pos_estimate %+.6f turns = %+.3f deg\r\n",
+           when, (double)raw, (double)off, ok ? ((valid & 0xFFu) ? "yes" : "NO") : "?",
+           (double)work, (double)pos, (double)(pos * 360.0f));
+}
+
+/* save_configuration, then wait for the reboot - see save_node() for why
+   the heartbeat has to go away and come back before anything is believed. */
+static uint8_t hr_save(FDCAN_HandleTypeDef *h, uint8_t bus)
+{
+    uint8_t d[8] = { 0 };
+    d[0] = SDO_OP_WRITE;
+    d[1] = (uint8_t)(EP_SAVE_CONFIG & 0xFFu);
+    d[2] = (uint8_t)(EP_SAVE_CONFIG >> 8);
+    tx_classic(h, HR_NODE, CANCFG_RX_SDO, d, 8u);
+    printf("      saving");
+    pump_for(200u);
+    s_hb_seen[bus] &= ~(1u << HR_NODE);
+    uint32_t waited = 0u;
+    while ((s_hb_seen[bus] & (1u << HR_NODE)) == 0u && waited < 30000u)
+    {
+        pump_for(100u);
+        waited += 100u;
+    }
+    if ((s_hb_seen[bus] & (1u << HR_NODE)) == 0u)
+    {
+        printf(" - no heartbeat after %lu ms. Probably still rebooting: re-run\r\n"
+               "      this mode, robot still in the zero pose, before assuming anything.\r\n",
+               (unsigned long)waited);
+        return 0u;
+    }
+    printf(" - back after %lu ms\r\n", (unsigned long)waited);
+    pump_for(500u);
+    return 1u;
+}
+
+static void zero_hip_rolls(void)
+{
+    printf("\r\n=== ZERO HIP ROLLS where they stand (node %u, bus mask 0x%X). Nothing is armed. ===\r\n",
+           (unsigned)HR_NODE, (unsigned)HR_BUS_MASK);
+    for (uint8_t bus = 0u; bus < 2u; bus++)
+    {
+        FDCAN_HandleTypeDef *h = (bus == 0u) ? &hfdcan1 : &hfdcan2;
+        const char *name = s_joint[bus][HR_NODE - 1u];
+        if ((HR_BUS_MASK & (1u << bus)) == 0u) { continue; }
+        uint32_t id = 0xFFFFFFFFu, load = 0u, state = 0u, st = 0u, nerr = 0u;
+
+        printf("\r\n  -- %s (bus %u node %u) --\r\n", name, (unsigned)bus, (unsigned)HR_NODE);
+        if ((s_hb_seen[bus] & (1u << HR_NODE)) == 0u
+            || !sdo_read_u32(h, HR_NODE, EP_NODE_ID, &id) || id != HR_NODE)
+        {
+            printf("      not answering (node_id %lu) - SKIPPED\r\n", (unsigned long)id);
+            continue;
+        }
+
+        /* 1. The raw encoder, twenty times. Spread is taken around the first
+              reading with the 1 -> 0 wrap folded out, so a joint sitting on
+              the wrap does not look like a full turn of noise. */
+        float r0 = hr_read_f(h, EP_SPI0_RAW), lo = 0.0f, hi = 0.0f, sum = 0.0f;
+        uint32_t got = 0u, same = 0u;
+        for (uint32_t i = 0u; i < HR_RAW_SAMPLES; i++)
+        {
+            float r = hr_read_f(h, EP_SPI0_RAW);
+            if (r != r) { continue; }
+            same += (r == r0) ? 1u : 0u;
+            float dlt = r - r0;
+            dlt -= (float)(int)(dlt + ((dlt >= 0.0f) ? 0.5f : -0.5f));
+            lo = (dlt < lo) ? dlt : lo;
+            hi = (dlt > hi) ? dlt : hi;
+            sum += dlt;
+            got++;
+            HAL_Delay(5);
+        }
+        (void)sdo_read_u32(h, HR_NODE, EP_SPI0_STATUS, &st);
+        (void)sdo_read_u32(h, HR_NODE, EP_SPI0_N_ERRORS, &nerr);
+        float raw_mean = r0 + ((got > 0u) ? sum / (float)got : 0.0f);
+        printf("      spi_encoder0.raw  mean %.6f over %lu reads, spread %.3f deg, "
+               "status %lu, n_errors %lu\r\n",
+               (double)raw_mean, (unsigned long)got, (double)((hi - lo) * 360.0f),
+               (unsigned long)(st & 0xFFu), (unsigned long)nerr);
+        printf("      pos_vel_mapper.config.scale %.6f\r\n", (double)hr_read_f(h, EP_PVM_SCALE));
+        hr_print(h, "before");
+
+        if (r0 != r0 || got < HR_RAW_SAMPLES / 2u)
+        {
+            printf("      *** the raw encoder does not answer reliably - NOT ZEROED ***\r\n");
+            continue;
+        }
+        if (same == got)
+        {
+            /* A live AS5047P on a 14-bit read jitters by a count or more over
+               twenty reads. Not one change is a sensor that is not answering -
+               all-zero frames pass its parity check, so the drive flags
+               nothing. 2026-12-05: the right hip roll, raw exactly 0. */
+            printf("      *** raw reads %.6f on all %lu reads, not one count of jitter: the\r\n"
+                   "          encoder is not answering (unplugged, unpowered, MISO stuck).\r\n"
+                   "          Its position is fiction - DO NOT ARM this joint. NOT ZEROED ***\r\n",
+                   (double)r0, (unsigned long)got);
+            continue;
+        }
+        if ((hi - lo) > HR_RAW_SPREAD_MAX)
+        {
+            printf("      *** raw spread over %.1f deg: a noisy encoder - NOT ZEROED ***\r\n",
+                   (double)(HR_RAW_SPREAD_MAX * 360.0f));
+            continue;
+        }
+
+        {
+            float p0 = hr_read_f(h, EP_POS_ESTIMATE);
+            if (p0 == p0 && fabsf(p0) < HR_ZERO_TOL)
+            {
+                printf("      already reads %+.3f deg - zero holds, nothing written\r\n",
+                       (double)(p0 * 360.0f));
+                continue;
+            }
+        }
+
+        /* 2. Load-side encoder, axis idle. */
+        if (!sdo_read_u32(h, HR_NODE, EP_LOAD_ENCODER, &load) || (load & 0xFFu) != 5u)
+        {
+            printf("      *** load_encoder is %lu, not 5 (spi_encoder0): this zero would not\r\n"
+                   "          be the output shaft's - NOT ZEROED ***\r\n", (unsigned long)(load & 0xFFu));
+            continue;
+        }
+        if (!sdo_read_u32(h, HR_NODE, EP_CURRENT_STATE, &state) || (state & 0xFFu) != 1u)
+        {
+            printf("      *** axis state %lu, not IDLE (1): the drive would refuse the save -\r\n"
+                   "          power-cycle the drives so they boot idle, and re-run. NOT ZEROED ***\r\n",
+                   (unsigned long)(state & 0xFFu));
+            continue;
+        }
+
+        /* 3. The drive computes the offset itself. */
+        uint8_t z[4];
+        float zero = 0.0f;
+        memcpy(z, &zero, sizeof(z));
+        tx_classic(h, HR_NODE, CANCFG_SET_ABS_POS, z, 4u);
+        pump_for(100u);
+
+        float pos  = hr_read_f(h, EP_POS_ESTIMATE);
+        float work = hr_read_f(h, EP_PVM_WORKING_OFF);
+        float off  = hr_read_f(h, EP_PVM_OFFSET);
+        if (pos != pos || fabsf(pos) > HR_ZERO_TOL)
+        {
+            printf("      *** Set_Absolute_Position(0) left pos_estimate at %+.4f deg - NOT SAVED ***\r\n",
+                   (double)(pos * 360.0f));
+            continue;
+        }
+        if (work == work && off == off && fabsf(work - off) > 1e-6f)
+        {
+            /* The drive moved only the working offset; put it where the save
+               will find it. */
+            (void)sdo_write_u32(h, HR_NODE, EP_PVM_OFFSET, hr_u(work));
+            (void)sdo_write_u32(h, HR_NODE, EP_PVM_OFFSET_VALID, 1u);
+            off = hr_read_f(h, EP_PVM_OFFSET);
+            if (off != off || fabsf(off - work) > 1e-6f)
+            {
+                printf("      *** config.offset did not take the working offset - NOT SAVED ***\r\n");
+                continue;
+            }
+            printf("      config.offset set to the working offset %+.6f\r\n", (double)work);
+        }
+        hr_print(h, "zeroed");
+
+        /* Power-up margin: raw at zero, distance to the 0/1 wrap. */
+        float to_wrap = (raw_mean < 0.5f) ? raw_mean : (1.0f - raw_mean);
+        printf("      at zero the raw reading is %.1f deg from its wrap: the joint must be\r\n"
+               "      within %.1f deg of zero at power-up %s\r\n",
+               (double)(to_wrap * 360.0f), (double)(to_wrap * 360.0f),
+               (to_wrap * 360.0f > 25.0f) ? "(ok: travel is 16 deg)"
+                                          : "*** LESS THAN ~25 DEG - a boot past it reads a turn off ***");
+
+        /* 4. Persist, then believe only what comes back from flash. */
+        if (!hr_save(h, bus)) { continue; }
+        float pos2 = hr_read_f(h, EP_POS_ESTIMATE);
+        hr_print(h, "reboot");
+        printf("      %s: %s\r\n", name,
+               (pos2 == pos2 && fabsf(pos2) < HR_ZERO_TOL)
+                   ? "ZERO SAVED - reads zero from flash after the reboot"
+                   : "*** NOT ZERO AFTER THE REBOOT - the zero did not persist ***");
+    }
+    printf("\r\n=== hip roll zero done. Reflash the ROBOT firmware (build-robot) to walk. ===\r\n");
+}
+#endif
+
 void cancfg_run(void)
 {
     /* Listen first: only talk to drives that are actually there. */
@@ -920,6 +1190,9 @@ void cancfg_run(void)
 #endif
 #if CANCFG_FIX_MODES
     fix_modes();
+#endif
+#if CANCFG_ZERO_HIP_ROLLS
+    zero_hip_rolls();
 #endif
     for (;;) { HAL_Delay(1000); }
 #endif
