@@ -105,13 +105,16 @@ set(STM32_LINKER_SCRIPT stm32h7rsxx_ROMxspi2.ld)
 #              enable with it - ref_angle is not its stride.
 #   rl         the stride the policy trained on (tools/gen_gait_from_library.py)
 #
-# Unlike NEXUS_MODE this has a default, and the ENVIRONMENT WINS over the cache:
-# a tree configured once keeps its cached value forever otherwise, and
-# NEXUS_GAIT=rl on the next build would be silently ignored - the board would
-# come up on the other gait with nothing said. The boot banner names the table
-# ("APPLI: stored gait ...") so a flashed board can always be asked.
+# Unlike NEXUS_MODE this has a default, and the environment wins over the cache
+# WHEN CMAKE CONFIGURES. Switch with a configure step, then build:
 #
-#     NEXUS_GAIT=rl cmake --build build-robot      # or -DNEXUS_GAIT=rl
+#     cmake -DNEXUS_GAIT=rl build-robot && cmake --build build-robot
+#
+# NOT `NEXUS_GAIT=rl cmake --build build-robot`: a build of a tree that is
+# already configured does not re-run this file, so the variable is never read
+# and the binary keeps the old gait with nothing said (tried 2026-12-04). The
+# boot banner names the table ("APPLI: stored gait ...") so a flashed board can
+# always be asked.
 if(DEFINED ENV{NEXUS_GAIT})
     set(NEXUS_GAIT "$ENV{NEXUS_GAIT}" CACHE STRING "Stored gait: hardcoded or rl." FORCE)
 endif()

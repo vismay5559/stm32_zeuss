@@ -530,7 +530,8 @@ chosen by `NEXUS_GAIT` in `Appli/CMakeLists.txt`:
 
 ```bash
 python3 tools/gen_gait_hardcoded.py          # after the workbook changes
-NEXUS_GAIT=rl cmake --build build-robot      # build the policy's gait instead
+cmake -DNEXUS_GAIT=rl build-robot && cmake --build build-robot   # the policy's gait instead
+cmake -DNEXUS_GAIT=hardcoded build-robot && cmake --build build-robot   # and back
 ```
 
 Everything below this point describes the earlier spreadsheet gaits and their

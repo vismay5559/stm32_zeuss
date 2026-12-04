@@ -222,9 +222,11 @@ four steps together, or CI fails.
 | `hardcoded` (**default**) | the mechanical lead's designed "controlled fall" gait, `Zeus_hardcoded_gait.xlsx` | **0.538586 s** | GAIT HOLD / GAIT WALK, no policy. **The RL policy refuses to enable** - ref_angle is not its stride |
 | `rl` | the stride `z1_softland_tol05` trained on | 1.857507 s | START with the policy |
 
-    NEXUS_GAIT=rl cmake --build build-robot     # the environment beats the cache
+    cmake -DNEXUS_GAIT=rl build-robot && cmake --build build-robot
 
-It sticks in the cache once set, so switch back explicitly. The boot banner
+It has to be a CONFIGURE (`cmake -D...`): `NEXUS_GAIT=rl cmake --build` on an
+already-configured tree never re-reads the option and quietly keeps the old
+gait. It sticks in the cache once set, so switch back the same way. The boot banner
 says which is flashed: `APPLI: stored gait hardcoded controlled fall, stride
 0.539 s`. The hard-coded table carries 31% of the measured gearbox friction in
 its torque column, so `g_friction_ff_nm` must stay zero with it.
