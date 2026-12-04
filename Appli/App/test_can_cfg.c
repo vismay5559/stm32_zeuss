@@ -212,6 +212,25 @@ extern FDCAN_HandleTypeDef hfdcan2;
  *               then set HR_BUS_MASK to the right leg only and run this again.
  */
 #define CANCFG_ZERO_HIP_ROLLS 0
+
+/*
+ * 1 = BOTH KNEES (node 3): print why each last disarmed, then
+ * spi_encoder0.config.max_error_rate -> 0.7 and input_mode -> PASSTHROUGH (1),
+ * read back, save, and read back again after the reboot.
+ *
+ * 2026-12-05, every GAIT WALK stopped 2.3-2.5 s in: the right knee flipped
+ * CLOSED_LOOP <-> IDLE every 100-200 ms, never moved, and the jam watch
+ * stopped the run. Its drive had max_error_rate 0.005 again (the other six
+ * 0.7, set 2026-11-25) - the setting under which a burst of bad SPI reads
+ * declares the encoder lost and disarms. Both knees had also gone back to
+ * input_mode 3 (POS_FILTER, 20 Hz) from the PASSTHROUGH fixed on 11-23: the
+ * knee drives' saved config had been replaced since. Gains need nothing
+ * here - the board sends its own on every arm.
+ */
+#define CANCFG_FIX_KNEES     1
+#define KN_NODE              3u
+#define EP_DISARM_REASON     227u
+#define EP_ACTIVE_ERRORS     226u
 #define HR_BUS_MASK          0x2u   /* bit 0 = bus 0 (left), bit 1 = bus 1 (right) */
 #define HR_NODE              2u
 #define EP_CURRENT_STATE     232u
@@ -1033,6 +1052,86 @@ static void zero_hip_rolls(void)
 }
 #endif
 
+#if CANCFG_DUMP && CANCFG_FIX_KNEES
+static void fix_knees(void)
+{
+    printf("\r\n=== KNEES: error rate -> 0.7, input_mode -> PASSTHROUGH, save. Nothing is armed. ===\r\n");
+    for (uint8_t bus = 0u; bus < 2u; bus++)
+    {
+        FDCAN_HandleTypeDef *h = (bus == 0u) ? &hfdcan1 : &hfdcan2;
+        const char *name = s_joint[bus][KN_NODE - 1u];
+        uint32_t id = 0xFFFFFFFFu, dr = 0u, ae = 0u, im = 0u, st = 0u, er0 = 0u, er1 = 0u;
+        float f07 = 0.7f, fr;
+        uint32_t u07;
+        memcpy(&u07, &f07, sizeof(u07));
+
+        printf("\r\n  -- %s (bus %u node %u) --\r\n", name, (unsigned)bus, (unsigned)KN_NODE);
+        if ((s_hb_seen[bus] & (1u << KN_NODE)) == 0u
+            || !sdo_read_u32(h, KN_NODE, EP_NODE_ID, &id) || id != KN_NODE)
+        {
+            printf("      not answering - SKIPPED\r\n");
+            continue;
+        }
+        (void)sdo_read_u32(h, KN_NODE, EP_DISARM_REASON, &dr);
+        (void)sdo_read_u32(h, KN_NODE, EP_ACTIVE_ERRORS, &ae);
+        (void)sdo_read_u32(h, KN_NODE, EP_INPUT_MODE, &im);
+        (void)sdo_read_u32(h, KN_NODE, EP_SPI0_MAX_ERROR_RATE, &er0);
+        (void)sdo_read_u32(h, KN_NODE, EP_SPI0_N_ERRORS, &st);
+        memcpy(&fr, &er0, sizeof(fr));
+        printf("      last disarm_reason 0x%08lX  active_errors 0x%08lX  spi n_errors %lu\r\n"
+               "      before: max_error_rate %.3f  input_mode %lu\r\n",
+               (unsigned long)dr, (unsigned long)ae, (unsigned long)st, (double)fr,
+               (unsigned long)(im & 0xFFu));
+
+        if (!sdo_read_u32(h, KN_NODE, EP_CURRENT_STATE, &st) || (st & 0xFFu) != 1u)
+        {
+            printf("      *** not IDLE (%lu): the save would be refused - NOT CHANGED ***\r\n",
+                   (unsigned long)(st & 0xFFu));
+            continue;
+        }
+        (void)sdo_write_u32(h, KN_NODE, EP_SPI0_MAX_ERROR_RATE, u07);
+        (void)sdo_write_u32(h, KN_NODE, EP_INPUT_MODE, WANT_INPUT);
+        if (!sdo_read_u32(h, KN_NODE, EP_SPI0_MAX_ERROR_RATE, &er1) || er1 != u07
+            || !sdo_read_u32(h, KN_NODE, EP_INPUT_MODE, &im) || (im & 0xFFu) != WANT_INPUT)
+        {
+            printf("      *** the writes did not take - NOT SAVED ***\r\n");
+            continue;
+        }
+        printf("      written: max_error_rate 0.700, input_mode 1 - read back ok\r\n");
+
+        uint8_t d[8] = { 0 };
+        d[0] = SDO_OP_WRITE;
+        d[1] = (uint8_t)(EP_SAVE_CONFIG & 0xFFu);
+        d[2] = (uint8_t)(EP_SAVE_CONFIG >> 8);
+        tx_classic(h, KN_NODE, CANCFG_RX_SDO, d, 8u);
+        printf("      saving");
+        pump_for(200u);
+        s_hb_seen[bus] &= ~(1u << KN_NODE);
+        uint32_t waited = 0u;
+        while ((s_hb_seen[bus] & (1u << KN_NODE)) == 0u && waited < 45000u)
+        {
+            pump_for(100u);
+            waited += 100u;
+        }
+        if ((s_hb_seen[bus] & (1u << KN_NODE)) == 0u)
+        {
+            printf(" - no heartbeat after %lu ms: power-cycle the motors, then check\r\n",
+                   (unsigned long)waited);
+            continue;
+        }
+        pump_for(500u);
+        er1 = 0u; im = 0u;
+        uint8_t ok = sdo_read_u32(h, KN_NODE, EP_SPI0_MAX_ERROR_RATE, &er1)
+                  && sdo_read_u32(h, KN_NODE, EP_INPUT_MODE, &im);
+        printf(" - back after %lu ms: %s\r\n", (unsigned long)waited,
+               (ok && er1 == u07 && (im & 0xFFu) == WANT_INPUT)
+                   ? "SAVED - 0.7 and PASSTHROUGH read back from flash"
+                   : "*** NOT WHAT WE WROTE after the reboot ***");
+    }
+    printf("\r\n=== knees done. Reflash the ROBOT firmware (build-robot). ===\r\n");
+}
+#endif
+
 void cancfg_run(void)
 {
     /* Listen first: only talk to drives that are actually there. */
@@ -1193,6 +1292,9 @@ void cancfg_run(void)
 #endif
 #if CANCFG_ZERO_HIP_ROLLS
     zero_hip_rolls();
+#endif
+#if CANCFG_FIX_KNEES
+    fix_knees();
 #endif
     for (;;) { HAL_Delay(1000); }
 #endif
