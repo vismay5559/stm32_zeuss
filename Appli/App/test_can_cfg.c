@@ -227,7 +227,7 @@ extern FDCAN_HandleTypeDef hfdcan2;
  * knee drives' saved config had been replaced since. Gains need nothing
  * here - the board sends its own on every arm.
  */
-#define CANCFG_FIX_KNEES     1
+#define CANCFG_FIX_KNEES     0   /* run 2026-12-05 03:0x: both written, saved */
 #define KN_NODE              3u
 #define EP_DISARM_REASON     227u
 #define EP_ACTIVE_ERRORS     226u
@@ -650,6 +650,18 @@ static const ep_desc_t s_dump[] = {
     { 232u, T_U8,   "current_state (8=closed loop)" },
     { 226u, T_U32,  "active_errors" },
     { 227u, T_U32,  "disarm_reason" },
+    /* 2026-12-06: after the right leg was taken apart, its knee dropped to
+       IDLE every 50-100 ms with no active error and its hip roll's encoder
+       read 0. Why a drive last disarmed, in full, and how its output
+       encoder is wired. */
+    { 228u, T_U32,  "detailed_disarm_reason" },
+    { 540u, T_U8,   "procedure_result" },
+    { 230u, T_U32,  "last_drv_fault" },
+    { 254u, T_BOOL, "enable_watchdog" },
+    { 253u, T_F32,  "watchdog_timeout [s]" },
+    { 670u, T_U8,   "spi_encoder0.config.ncs_gpio" },
+    { 674u, T_U32,  "spi_encoder0.config.baudrate" },
+    { 665u, T_F32,  "spi_encoder0.raw" },
     { 389u, T_U8,   "control_mode (3=position)" },
     { 390u, T_U8,   "input_mode (1=passthrough)" },
     { 391u, T_F32,  "pos_gain" },
@@ -1154,6 +1166,34 @@ void cancfg_run(void)
 
 #if CANCFG_DUMP
     dump_all();
+    /* Every drive's output encoder, 20 raw reads: a live sensor jitters by a
+       count or more; one that never changes is not answering (2026-12-06). */
+    printf("\r\n=== spi_encoder0.raw x20 per drive (read only) ===\r\n");
+    for (uint8_t bus = 0u; bus < 2u; bus++)
+    {
+        FDCAN_HandleTypeDef *h = (bus == 0u) ? &hfdcan1 : &hfdcan2;
+        for (uint8_t node = 1u; node <= 4u; node++)
+        {
+            if ((s_hb_seen[bus] & (1u << node)) == 0u) { continue; }
+            float lo = 9.0f, hi = -9.0f; uint32_t got = 0u, nerr0 = 0u, nerr1 = 0u;
+            (void)sdo_read_u32(h, node, 668u, &nerr0);
+            for (int i = 0; i < 20; i++)
+            {
+                uint32_t v = 0u; float f;
+                if (!sdo_read_u32(h, node, 665u, &v)) { continue; }
+                memcpy(&f, &v, sizeof(f));
+                lo = (f < lo) ? f : lo; hi = (f > hi) ? f : hi; got++;
+                HAL_Delay(5);
+            }
+            (void)sdo_read_u32(h, node, 668u, &nerr1);
+            printf("  %-12s raw %.5f..%.5f (%.3f deg spread, %lu reads)  n_errors %lu -> %lu  %s\r\n",
+                   s_joint[bus][node - 1u], (double)lo, (double)hi, (double)((hi - lo) * 360.0f),
+                   (unsigned long)got, (unsigned long)nerr0, (unsigned long)nerr1,
+                   (got == 0u) ? "NO REPLY" : (hi == lo) ? "*** FROZEN - not answering ***" :
+                   (nerr1 != nerr0) ? "*** ERRORS WHILE READING ***" : "live");
+            HAL_Delay(2);
+        }
+    }
 #if CANCFG_FIX_ANKLE_VEL
     printf("\r\n=== ankle vel_limit -> %.0f turn/s. Nothing is armed. ===\r\n", (double)ANKLE_VEL_LIMIT);
     for (uint8_t bus = 0u; bus < 2u; bus++)
