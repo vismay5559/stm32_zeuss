@@ -254,6 +254,14 @@ const joint_limit_t g_joint_limit[NEXUS_NUM_JOINTS] = {
  * SENSORS, and ROBOT before and after glitch rejection), so these are the
  * springs' rest positions rather than one lucky sample.
  *
+ * LEFT KNEE RE-ZEROED 2026-12-06: 9411 -> 6675. Every read sat 60.1 deg from
+ * 9411 - twenty times the spring's travel, so the sensor or its magnet moved
+ * in the rework, not the spring - and ROBOT mode rejected each one as out of
+ * range: enc_valid bit 1 clear, the deflection stuck at exactly 0.00. 6675 is
+ * the SENSORS-mode reading that day with the drives unpowered, the legs
+ * unloaded (6674-6675 over 50 reads a second for 11 s). The other three read
+ * within 7 counts (0.15 deg) of their 11-22 zeros and were left alone.
+ *
  * SIGNS, measured 2026-11-23 by hand: drives idle, so the non-backdrivable
  * gearboxes hold the motor side and a push on the foot winds only the spring.
  * Each foot pushed backward (positive hip pitch in the URDF: the leg swings
@@ -270,7 +278,7 @@ const joint_limit_t g_joint_limit[NEXUS_NUM_JOINTS] = {
  */
 const spring_enc_cal_t g_spring_enc[NEXUS_NUM_ENCODERS] = {
     /* L hip   (PF1)  */ { 13586u, 1.0f },
-    /* L knee  (PD15) */ {  9411u, 1.0f },
+    /* L knee  (PD15) */ {  6675u, 1.0f },   /* was 9411; re-zeroed 2026-12-06 */
     /* R hip   (PD14) */ {  7730u, -1.0f },
     /* R knee  (PF5)  */ {  6033u, -1.0f },
 };
