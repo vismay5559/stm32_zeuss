@@ -18,9 +18,9 @@
  * The torque column carries 33% of the measured gearbox friction, so the
  * firmware's own friction feed-forward (g_friction_ff_nm) must stay zero.
  *
- * The RL policy REFUSES to enable with this table: ref_angle is not its
- * stride. Built with NEXUS_GAIT=hardcoded (the default); NEXUS_GAIT=rl puts the
- * policy's stride back.
+ * The RL policy does not use it: it arms into policy mode (NEXUS_CMD_POLICY,
+ * protocol v13), whose reference is its own standing pose. This is the
+ * board's only stored gait.
  *
  * Rows are OUTPUT-side values, in the URDF sign convention. Scale them to each
  * drive's own turns (the ankle encoder sits on the motor) where the command is

@@ -231,10 +231,11 @@ const uint8_t g_joint_is_sea[NEXUS_NUM_JOINTS] = {
  * Per-joint command envelope. See robot_config.h for how these were derived
  * and what still has to be measured.
  *
- * Policy z1_softland_tol05, gait row v = 0.30 m/s, stride 1.857507 s.
- * The hard-coded gait (NEXUS_GAIT=hardcoded, 2026-12-05 workbook) is smaller -
- * every joint stays at least 6.5 deg inside these, hip roll the closest - and
- * test_robot_config checks both.
+ * The STORED GAIT's envelope. Sized for the retired policy z1_softland_tol05
+ * (its stride, v = 0.30 m/s, plus its full residual) and kept: the hard-coded
+ * gait (2026-12-05 workbook) stays at least 6.5 deg inside it on every joint,
+ * hip roll the closest, and test_robot_config checks that. Policy mode has its
+ * own, g_policy_joint_limit, at the end of this file.
  */
 const joint_limit_t g_joint_limit[NEXUS_NUM_JOINTS] = {
     /* L hip_pitch   */ { -0.1107f, +0.1077f },   /* -39.8 .. +38.8 deg */
@@ -394,3 +395,85 @@ const float g_imu_mount_R[9] = {
 /* R_chip_body = R^T as (w, x, y, z). test_robot_config.c checks it against
    the matrix. */
 const float g_imu_mount_q[4] = { +0.7278897f, -0.0596117f, -0.0077928f, +0.6830537f };
+
+/* ===================================================================== */
+/*  Policy mode - see robot_config.h. Every number from the policy's     */
+/*  manifest.json (lower_ankle_v1), through the sign map there:          */
+/*  board = -policy on every pitch joint and the left hip roll,          */
+/*  board = +policy on the right hip roll.                               */
+/* ===================================================================== */
+
+/*
+ * stand_qpos: hip pitch +0.2, hip roll 0, knee -0.4, ankle +0.2 rad (policy
+ * convention) -> -0.2 / 0 / +0.4 / -0.2 here. Hip + knee + ankle = 0 keeps the
+ * sole flat: thigh 11.5 deg forward, knee 22.9 deg bent, toes 11.5 deg up.
+ */
+#define PS_HIP   (-0.2f / 6.28318530718f)
+#define PS_KNEE  (+0.4f / 6.28318530718f)
+#define PS_ANK   (-0.2f / 6.28318530718f)
+
+const float g_policy_stand_turns[NEXUS_NUM_JOINTS] = {
+    /* L hip_pitch   */ PS_HIP,
+    /* L hip_roll    */ 0.0f,
+    /* L knee_pitch  */ PS_KNEE,
+    /* L ankle_pitch */ PS_ANK,
+    /* R hip_pitch   */ PS_HIP,
+    /* R hip_roll    */ 0.0f,
+    /* R knee_pitch  */ PS_KNEE,
+    /* R ankle_pitch */ PS_ANK,
+};
+
+/*
+ * The policy's target range (action_to_target: q_lo .. t_hi, from its MuJoCo
+ * model's joint ranges), mapped here, plus 2 degrees:
+ *
+ *   hip pitch  +-45      -> -47 .. +47
+ *   hip roll   +-45      -> -47 .. +47
+ *   knee       -100 .. -2.9 (bent .. nearly straight)  -> +2.9 .. +100 here,
+ *              widened to -5 .. +102: BACK TO STANDING ramps every joint to
+ *              zero, the straight leg, and arming starts from wherever the legs
+ *              are; -5 is the model's own hyperextension stop
+ *   ankle      +-25      -> -27 .. +27
+ *
+ * The builder's call, 2026-12-10: the policy's full trained range ("Policy's
+ * full range"), on the understanding that the joints' mechanical stops are at
+ * least that wide. Measured in its simulator over twelve 15 s walks it used
+ * all of it: knee to 92 deg, hip pitch to 45, hip roll to 32, ankle to 25.
+ * The stored gait's envelope, g_joint_limit, is far tighter (knee 53, hip roll
+ * 12-16) and would have refused it within the first steps.
+ */
+#define DEG_T(d)  ((d) / 360.0f)
+
+const joint_limit_t g_policy_joint_limit[NEXUS_NUM_JOINTS] = {
+    /* L hip_pitch   */ { DEG_T(-47.0f), DEG_T(+47.0f) },
+    /* L hip_roll    */ { DEG_T(-47.0f), DEG_T(+47.0f) },
+    /* L knee_pitch  */ { DEG_T(-5.0f),  DEG_T(+102.0f) },
+    /* L ankle_pitch */ { DEG_T(-27.0f), DEG_T(+27.0f) },
+    /* R hip_pitch   */ { DEG_T(-47.0f), DEG_T(+47.0f) },
+    /* R hip_roll    */ { DEG_T(-47.0f), DEG_T(+47.0f) },
+    /* R knee_pitch  */ { DEG_T(-5.0f),  DEG_T(+102.0f) },
+    /* R ankle_pitch */ { DEG_T(-27.0f), DEG_T(+27.0f) },
+};
+
+/*
+ * The manifest's PD, KP / KD per joint: hip pitch and knee 150 / 12, hip roll
+ * 60 / 4, ankle 60 / 2 - converted exactly as g_drive_gains is (above):
+ * pos_gain = KP / KD, vel_gain = KD 2pi / M, M the gear ratio for a load-side
+ * encoder and its square for the ankles' motor-side one. No integrator:
+ * training had none.
+ *
+ * Only the ankle differs from g_drive_gains: 60 / 2 against z1's 30 / 1.2.
+ * Training raised it (zeus_pure_env.py: at 30 the ankles were barely stiffer
+ * than gravity's pull, and the robot leaned 17 deg in 3 s at zero action).
+ */
+const drive_gains_t g_policy_gains[NEXUS_NUM_JOINTS] = {
+    /*                   pos_gain  vel_gain    vel_int     KP / KD out   */
+    /* L hip_pitch   */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
+    /* L hip_roll    */ { 15.0f,  0.966644f,   0.0f },  /*  60 / 4,  N 26     */
+    /* L knee_pitch  */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
+    /* L ankle_pitch */ { 30.0f,  0.0558505f,  0.0f },  /*  60 / 2,  N^2 225  */
+    /* R hip_pitch   */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
+    /* R hip_roll    */ { 15.0f,  0.966644f,   0.0f },  /*  60 / 4,  N 26     */
+    /* R knee_pitch  */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
+    /* R ankle_pitch */ { 30.0f,  0.0558505f,  0.0f },  /*  60 / 2,  N^2 225  */
+};

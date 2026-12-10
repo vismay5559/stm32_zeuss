@@ -32,6 +32,12 @@
 
 #define NEXUS_SYNC              0xA5A5u
 /*
+ * v13: NEXUS_CMD_POLICY and NEXUS_STREAM_POLICY - the board arms into POLICY
+ * MODE for the pure-RL policy lower_ankle_v1, or into the stored gait as
+ * before. Same bytes; but a v12 board ignores POLICY and would add the
+ * policy's targets to the hard-coded gait, outside its envelope, so the
+ * number moves.
+ *
  * v12: NEXUS_CMD_RETURN and NEXUS_STREAM_RETURN - back to standing from the
  * start pose. Same bytes again; a v11 board would ignore RETURN and stay bent
  * at the start pose, which is why the number moves.
@@ -46,7 +52,7 @@
  *
  * v9: one foot switch per foot, not two.
  */
-#define NEXUS_PROTO_VERSION     12u
+#define NEXUS_PROTO_VERSION     13u
 
 #define NEXUS_MSG_STATE         0x01u
 #define NEXUS_MSG_COMMAND       0x02u
@@ -184,6 +190,25 @@
  */
 #define NEXUS_CMD_RETURN        (1u << 3)
 
+/*
+ * POLICY (v13): arm into POLICY MODE, for the pure-RL policy (lower_ankle_v1,
+ * which outputs ABSOLUTE joint targets). Read on every command while the board
+ * is not armed, and latched at the arm; flipping it while armed changes
+ * nothing - stop, then arm again. In policy mode:
+ *   - the reference is a fixed pose, the policy's standing pose
+ *     (g_policy_stand_turns), with no velocity or torque feed-forward - the
+ *     policy was trained on a plain PD, tau = KP (q* - q) - KD dq;
+ *   - the stride clock runs at ROBOT_POLICY_CYCLE_S (1.0 s, the policy's own),
+ *     held at phase ROBOT_POLICY_HOLD_PHASE through the soft start;
+ *   - the drives get g_policy_gains, the policy's trained PD, not the pushed or
+ *     default gains, which stay the stored gait's;
+ *   - the envelope is g_policy_joint_limit, the policy's whole trained range.
+ * So the residual a policy sends is its target minus the standing pose, and the
+ * drives track the target itself. Clear (and at every boot): the stored gait,
+ * exactly as in v12.
+ */
+#define NEXUS_CMD_POLICY        (1u << 4)
+
 /* safety_state values - see safety.h. */
 #define NEXUS_SAFETY_BOOT       0u
 #define NEXUS_SAFETY_IDLE       1u
@@ -241,6 +266,13 @@
  * at arming. With RAMP: on the way. Without: there, waiting for ENABLE off.
  */
 #define NEXUS_STREAM_RETURN     (1u << 6)
+
+/*
+ * POLICY (v13): ref_angle and phase are policy mode's - the standing pose and
+ * the 1.0 s clock - not the stored gait's. Set while the board is armed in
+ * policy mode, or arming into it. See NEXUS_CMD_POLICY.
+ */
+#define NEXUS_STREAM_POLICY     (1u << 7)
 
 typedef struct __attribute__((packed))
 {

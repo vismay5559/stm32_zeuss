@@ -37,6 +37,7 @@ static uint8_t        s_needs_rearm;
 
 /* Enabled commands spent waiting for the drives to reach closed loop. */
 static uint32_t       s_arm_wait;
+static uint8_t        s_policy;          /* policy mode - see safety_policy_mode */
 
 void safety_init(void)
 {
@@ -44,6 +45,7 @@ void safety_init(void)
     s_rejected    = 0;
     s_reject_run  = 0;
     s_have_seq    = 0;
+    s_policy      = 0;
     s_last_seq    = 0;
     s_seq_valid   = 0;
     s_needs_rearm = 0;
@@ -132,10 +134,29 @@ void safety_tick(uint32_t faults)
  * already near one - and because the slew limit has to see the value the
  * drives will actually be given, not the correction on top of it.
  */
+void safety_policy_mode(uint8_t on)
+{
+    s_policy = (on != 0u) ? 1u : 0u;
+}
+
+uint8_t safety_is_policy_mode(void)
+{
+    return s_policy;
+}
+
+const joint_limit_t *safety_joint_limits(void)
+{
+    return s_policy ? g_policy_joint_limit : g_joint_limit;
+}
+
 static uint8_t targets_are_sane(const nexus_cmd_t *cmd,
                                 const float ref_turns[NEXUS_NUM_JOINTS],
                                 float targets_out[NEXUS_NUM_JOINTS])
 {
+    const joint_limit_t *lim     = safety_joint_limits();
+    const float          max_res = s_policy ? SAFETY_MAX_POLICY_RESIDUAL_TURNS
+                                            : SAFETY_MAX_RESIDUAL_TURNS;
+
     for (int j = 0; j < NEXUS_NUM_JOINTS; j++)
     {
         float r = cmd->residual[j];
@@ -150,7 +171,7 @@ static uint8_t targets_are_sane(const nexus_cmd_t *cmd,
         {
             return 0;
         }
-        if ((r < -SAFETY_MAX_RESIDUAL_TURNS) || (r > SAFETY_MAX_RESIDUAL_TURNS))
+        if ((r < -max_res) || (r > max_res))
         {
             return 0;
         }
@@ -171,8 +192,9 @@ static uint8_t targets_are_sane(const nexus_cmd_t *cmd,
         }
 
         /* Per joint, not one pair of scalars for all of them - see
-           g_joint_limit in robot_config.h. */
-        if ((p < g_joint_limit[j].min_turns) || (p > g_joint_limit[j].max_turns))
+           g_joint_limit in robot_config.h, and g_policy_joint_limit for
+           policy mode. */
+        if ((p < lim[j].min_turns) || (p > lim[j].max_turns))
         {
             return 0;
         }

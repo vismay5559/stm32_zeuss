@@ -7,9 +7,9 @@ hard-coded gait workbook.
     python3 tools/gen_gait_hardcoded.py --check    # CI: exit 1 if stale
 
 The workbook is VENDORED at tools/model/hardcoded_gait.xlsx, for the same
-reason gait_library.npz is: a regeneration here and one in CI read the same
-bytes, and the header carries its sha256 so a changed workbook makes --check
-fail until the table is regenerated from it.
+reason the URDF is: a regeneration here and one in CI read the same bytes, and
+the header carries its sha256 so a changed workbook makes --check fail until
+the table is regenerated from it.
 
 WHAT THE GAIT IS (from the workbook's Instructions sheet; the figures below
 are the first workbook's, 2026-12-04 - the header states the current one's). A gait
@@ -23,9 +23,10 @@ duty 0.70. 31% of the measured gearbox friction is inside the torque column,
 which is why the firmware's own friction feed-forward (g_friction_ff_nm)
 must stay zero with this table.
 
-The firmware builds it when NEXUS_GAIT=hardcoded, the default. With it
-flashed the RL policy refuses to enable (ref_angle is not its stride) - that
-is expected; NEXUS_GAIT=rl puts the policy's stride back.
+The firmware's only stored gait since 2026-12-10. The RL policy
+(lower_ankle_v1) does not play it: it arms into policy mode (NEXUS_CMD_POLICY,
+protocol v13), whose reference is the policy's standing pose. The old policy's
+stride (NEXUS_GAIT=rl) went with that policy.
 
 ONLY the "Right leg (firmware)" sheet is read: 200 rows of turns, turns/s and
 Nm, in the firmware's own column order, output side, URDF signs - the same
@@ -223,9 +224,9 @@ phase 0.95 is mid double support (the board's soft-start hold).
 The torque column carries {P['fc'] * 100:.0f}% of the measured gearbox friction, so the
 firmware's own friction feed-forward (g_friction_ff_nm) must stay zero.
 
-The RL policy REFUSES to enable with this table: ref_angle is not its
-stride. Built with NEXUS_GAIT=hardcoded (the default); NEXUS_GAIT=rl puts the
-policy's stride back.""",
+The RL policy does not use it: it arms into policy mode (NEXUS_CMD_POLICY,
+protocol v13), whose reference is its own standing pose. This is the
+board's only stored gait.""",
         T=T, turns=turns, vel=vel, tau=tau, for_policy=False)
 
     rc = gait_emit.write_or_check(OUT, OUT_REL, h, c, a.check)

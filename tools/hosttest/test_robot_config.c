@@ -433,6 +433,94 @@ static void test_the_imu_mounting_is_one_rotation_written_twice(void)
     }
 }
 
+/*
+ * POLICY MODE'S TABLES SAY WHAT THE POLICY'S MANIFEST SAYS.
+ *
+ * Written down here from zeus_control_interface/policy/lower_ankle_v1/
+ * manifest.json, in the POLICY's own convention, and the sign map from
+ * robot_config.h - so a table typed with a sign wrong, or a manifest that
+ * moved, fails here instead of driving a leg the wrong way on the robot.
+ *
+ * A wrong sign is the expensive failure: the team's own default joint map had
+ * three of eight joints reversed for this board.
+ */
+static void test_policy_mode_matches_its_manifest(void)
+{
+    printf("policy mode: standing pose, envelope and gains are the manifest's\n");
+
+    const float d2t = 1.0f / 360.0f, r2t = 1.0f / 6.28318530718f;
+
+    /* policy = sign * board, NEXUS_J_* order: every pitch joint flipped, the
+       left hip roll flipped, the right hip roll not. */
+    static const float sign[NEXUS_NUM_JOINTS] = { -1, -1, -1, -1, -1, +1, -1, -1 };
+    /* manifest stand_qpos, rad, policy convention, per class:
+       hip pitch, hip roll, knee, ankle */
+    static const float stand[4] = { 0.2f, 0.0f, -0.4f, 0.2f };
+    /* q_lo .. t_hi, deg, policy convention (the knee never commanded straighter
+       than -0.05 rad) */
+    static const float lo_deg[4] = { -45.0f, -45.0f, -100.0f, -25.0f };
+    static const float hi_deg[4] = { +45.0f, +45.0f, -2.8648f, +25.0f };
+    /* manifest pd.kp / pd.kd */
+    static const float kp[4] = { 150.0f, 60.0f, 150.0f, 60.0f };
+    static const float kd[4] = { 12.0f, 4.0f, 12.0f, 2.0f };
+
+    for (int j = 0; j < NEXUS_NUM_JOINTS; j++)
+    {
+        int c = j % 4;
+        const joint_limit_t *L = &g_policy_joint_limit[j];
+
+        float want = sign[j] * stand[c] * r2t;
+        CHECK(fabsf(g_policy_stand_turns[j] - want) < 1e-6f,
+              "joint %d: standing pose %+.5f turns, the manifest's is %+.5f",
+              j, (double)g_policy_stand_turns[j], (double)want);
+
+        /* every target the policy can send, with a degree to spare */
+        float a = sign[j] * lo_deg[c] * d2t, b = sign[j] * hi_deg[c] * d2t;
+        float lo = (a < b) ? a : b, hi = (a < b) ? b : a;
+        CHECK(L->min_turns <= lo - d2t && L->max_turns >= hi + d2t,
+              "joint %d: policy envelope %+.4f .. %+.4f turns does not cover "
+              "the policy's range %+.4f .. %+.4f with a degree to spare - the "
+              "board would refuse a working policy and fault",
+              j, (double)L->min_turns, (double)L->max_turns, (double)lo, (double)hi);
+
+        /* the standing pose, and zero (BACK TO STANDING ramps there) */
+        CHECK(L->min_turns < g_policy_stand_turns[j] && g_policy_stand_turns[j] < L->max_turns,
+              "joint %d: the standing pose is outside policy mode's own envelope", j);
+        CHECK(L->min_turns < 0.0f && 0.0f < L->max_turns,
+              "joint %d: zero is outside the policy envelope - BACK TO STANDING "
+              "would be refused in policy mode", j);
+
+        /* and not a barn door: inside a third of a turn either way */
+        CHECK(L->max_turns < 0.34f && L->min_turns > -0.34f,
+              "joint %d: policy envelope %+.4f .. %+.4f is wider than any joint here",
+              j, (double)L->min_turns, (double)L->max_turns);
+
+        /* gains: pos = KP / KD, vel = KD 2pi / M, M = gear x encoder ratio */
+        float M = g_joint_gear[j] * g_joint_enc_ratio[j];
+        float pos = kp[c] / kd[c], vel = kd[c] * 6.28318530718f / M;
+        CHECK(fabsf(g_policy_gains[j].pos_gain - pos) < 1e-4f * pos,
+              "joint %d: policy pos_gain %.5f, KP/KD is %.5f",
+              j, (double)g_policy_gains[j].pos_gain, (double)pos);
+        CHECK(fabsf(g_policy_gains[j].vel_gain - vel) < 1e-4f * vel,
+              "joint %d: policy vel_gain %.6f, KD 2pi/M is %.6f",
+              j, (double)g_policy_gains[j].vel_gain, (double)vel);
+        CHECK(g_policy_gains[j].vel_int_gain == 0.0f,
+              "joint %d: policy mode has an integrator; training had none", j);
+    }
+
+    /* The sole is flat standing: hip + knee + ankle = 0 on each leg. */
+    for (int leg = 0; leg < 2; leg++)
+    {
+        int b = leg * 4;
+        float sum = g_policy_stand_turns[b + 0] + g_policy_stand_turns[b + 2] +
+                    g_policy_stand_turns[b + 3];
+        CHECK(fabsf(sum) < 1e-6f, "leg %d: standing pose tilts the sole by %.2f deg",
+              leg, (double)(sum * 360.0f));
+    }
+    CHECK(ROBOT_POLICY_CYCLE_S == 1.0f, "policy clock %.3f s; the manifest's is 1.0 s",
+          (double)ROBOT_POLICY_CYCLE_S);
+}
+
 int main(void)
 {
     printf("robot_config.c host tests\n-------------------------\n");
@@ -446,6 +534,7 @@ int main(void)
     test_the_envelope_admits_everything_the_policy_may_ask();
     test_the_gearing_and_spring_tables_agree_with_each_other();
     test_the_imu_mounting_is_one_rotation_written_twice();
+    test_policy_mode_matches_its_manifest();
 
     printf("-------------------------\n%s (%d failure%s)\n",
            s_fail ? "FAILED" : "PASSED", s_fail, s_fail == 1 ? "" : "s");

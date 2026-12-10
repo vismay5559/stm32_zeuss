@@ -260,6 +260,15 @@ static float s_phase;
 static float s_ref_turns[NEXUS_NUM_JOINTS];
 
 /*
+ * POLICY MODE (protocol v13, NEXUS_CMD_POLICY). 0: the stored gait, as ever.
+ * 1: the reference is the pure-RL policy's standing pose, fixed, on a 1.0 s
+ * clock, with no feed-forward - the policy sends absolute targets as a residual
+ * on that pose. Follows the command's POLICY bit while the board is not armed,
+ * and is latched by the arm; see link_proto.h.
+ */
+static uint8_t s_policy_mode;
+
+/*
  * The reference the DRIVES are given, which is not the one in the packet.
  *
  * s_ref_turns is the gait, and that is what goes out as ref_angle - the policy
@@ -284,8 +293,9 @@ static float s_gait_tau_nm[NEXUS_NUM_JOINTS];
  * s_cmd_ref_turns is what an accepted command is built on: the ramp, the hold
  * pose, or the gait, as soft_start_tick() decides. s_hold_pose_turns is the
  * drive reference at SOFT_START_PHASE - pre-deflected, exactly what RUN
- * commands there - and s_hold_tau_nm the gait's torque at that phase. Both
- * are properties of the compiled gait table, computed once.
+ * commands there - and s_hold_tau_nm the gait's torque at that phase. In
+ * policy mode they are the policy's standing pose and zero. Both are
+ * properties of the mode, rebuilt by build_hold_pose() when it changes.
  *
  * s_meas_turns is the pose the drives report, and s_pose_ok whether every
  * joint has a finite, recent one. An arm has to ramp FROM somewhere: with a
@@ -350,6 +360,23 @@ static void build_reference(float phase,
                    "from map[] is silently commanded to the gait's zero");
     _Static_assert(GAIT_JOINTS == ROBOT_LEG_MOTORS,
                    "the gait table and the drive count disagree");
+
+    /*
+     * Policy mode: the standing pose, still, whatever the phase. No velocity
+     * and no torque - the policy was trained on a plain PD with nothing fed
+     * forward, and a torque here would also pre-deflect the springs under a
+     * target the policy chose without one.
+     */
+    if (s_policy_mode)
+    {
+        for (int j = 0; j < NEXUS_NUM_JOINTS; j++)
+        {
+            ref_turns[j]   = g_policy_stand_turns[j];
+            vel_turns_s[j] = 0.0f;
+            tau_nm[j]      = 0.0f;
+        }
+        return;
+    }
 
     float right[GAIT_JOINTS],  left[GAIT_JOINTS];
     float rvel[GAIT_JOINTS],   lvel[GAIT_JOINTS];
@@ -447,6 +474,48 @@ static void apply_spring_predeflection(const float ref_turns[NEXUS_NUM_JOINTS],
     }
 }
 
+/* Where the soft start holds: the stored gait at SOFT_START_PHASE, or policy
+   mode's standing pose. */
+static float hold_phase(void)
+{
+    return s_policy_mode ? ROBOT_POLICY_HOLD_PHASE : SOFT_START_PHASE;
+}
+
+/*
+ * The hold pose and its torque, for the mode now in force. A property of the
+ * mode, so rebuilt only when the mode changes - at boot, and when a command
+ * flips NEXUS_CMD_POLICY while the board is not armed.
+ */
+static void build_hold_pose(void)
+{
+    float raw[NEXUS_NUM_JOINTS], v[NEXUS_NUM_JOINTS];
+
+    build_reference(hold_phase(), raw, v, s_hold_tau_nm);
+    apply_spring_predeflection(raw, s_hold_tau_nm, s_hold_pose_turns);
+}
+
+/*
+ * Policy mode on or off, everywhere it matters: the reference (here), the
+ * envelope (safety.c) and the gains the next arm sends (act_odrive.c). Only
+ * ever while the board is not armed - an armed board keeps the mode it armed
+ * in, so a flipped bit mid-run changes nothing.
+ */
+static void set_policy_mode(uint8_t on)
+{
+    on = (on != 0u) ? 1u : 0u;
+    if (on == s_policy_mode)
+    {
+        return;
+    }
+    s_policy_mode = on;
+    safety_policy_mode(on);
+    act_use_policy_gains(on);
+    build_hold_pose();
+    /* The clock restarts from the new mode's hold phase; it only runs on its
+       own once armed and released. */
+    s_phase = hold_phase();
+}
+
 void app_init(void)
 {
     /* Clear the marker Boot left on. Doing this first - before anything that
@@ -460,6 +529,11 @@ void app_init(void)
            NEXUS_MODE_NAME, (unsigned)NEXUS_PROTO_VERSION);
     printf("APPLI: stored gait %s, stride %.3f s\r\n",
            GAIT_NAME, (double)GAIT_CYCLE_S);
+    printf("APPLI: policy mode %s, clock %.3f s, standing pose hip %.1f knee %.1f ankle %.1f deg\r\n",
+           ROBOT_POLICY_NAME, (double)ROBOT_POLICY_CYCLE_S,
+           (double)(g_policy_stand_turns[NEXUS_J_L_HIP_PITCH] * 360.0f),
+           (double)(g_policy_stand_turns[NEXUS_J_L_KNEE_PITCH] * 360.0f),
+           (double)(g_policy_stand_turns[NEXUS_J_L_ANKLE_PITCH] * 360.0f));
 
     /* Read RCC_RSR before anything else can clear it - a board that has been
        quietly rebooting itself mid-run must say so on the very next line. */
@@ -503,11 +577,10 @@ void app_init(void)
     fusion_init();
 
     soft_start_idle();
-    {
-        float raw[NEXUS_NUM_JOINTS], v[NEXUS_NUM_JOINTS];
-        build_reference(SOFT_START_PHASE, raw, v, s_hold_tau_nm);
-        apply_spring_predeflection(raw, s_hold_tau_nm, s_hold_pose_turns);
-    }
+    s_policy_mode = 0u;          /* every boot: the stored gait */
+    safety_policy_mode(0u);
+    act_use_policy_gains(0u);
+    build_hold_pose();
     s_pose_ok       = 0;
     s_zero_prev     = 0;
     s_ankles_zeroed = 0;
@@ -786,7 +859,17 @@ static void build_and_send_state(imu_sample_t *imu_out, uint8_t *enc_valid_out)
      */
     if (soft_start_clock_frozen())
     {
-        s_phase = SOFT_START_PHASE;
+        s_phase = hold_phase();
+    }
+    else if (s_policy_mode)
+    {
+        /* The policy's own clock, exactly: APP_GAIT_SPEED is the stored
+           gait's playback rate and means nothing to it. */
+        s_phase += 0.001f / ROBOT_POLICY_CYCLE_S;
+        if (s_phase >= 1.0f)
+        {
+            s_phase -= 1.0f;
+        }
     }
     else
     {
@@ -870,6 +953,10 @@ static void build_and_send_state(imu_sample_t *imu_out, uint8_t *enc_valid_out)
     if (s_ankles_zeroed)
     {
         flags |= NEXUS_STREAM_ANKLES_ZEROED;
+    }
+    if (s_policy_mode)
+    {
+        flags |= NEXUS_STREAM_POLICY;
     }
     if (s_arm_blocked != 0u)
     {
@@ -974,6 +1061,17 @@ void app_run(void)
             uint8_t hold    = (cmd.flags & NEXUS_CMD_HOLD) ? 1u : 0u;
             uint8_t armed   = (safety_state() == SAFETY_ARMED) ? 1u : 0u;
 
+            /*
+             * Policy mode follows the command until the board arms, and the
+             * arm latches it (link_proto.h, NEXUS_CMD_POLICY). An ENABLE-off
+             * command carries it clear, so a stopped board is back on the
+             * stored gait - its ref_angle in the packet included.
+             */
+            if (!armed)
+            {
+                set_policy_mode((enabled && (cmd.flags & NEXUS_CMD_POLICY)) ? 1u : 0u);
+            }
+
             if (enabled && !armed && !s_pose_ok)
             {
                 /*
@@ -1013,8 +1111,9 @@ void app_run(void)
                 {
                     for (int j = 0; j < NEXUS_NUM_JOINTS; j++)
                     {
-                        float lo = g_joint_limit[j].min_turns + ARM_LIMIT_MARGIN_TURNS;
-                        float hi = g_joint_limit[j].max_turns - ARM_LIMIT_MARGIN_TURNS;
+                        const joint_limit_t *lim = safety_joint_limits();
+                        float lo = lim[j].min_turns + ARM_LIMIT_MARGIN_TURNS;
+                        float hi = lim[j].max_turns - ARM_LIMIT_MARGIN_TURNS;
                         float m  = s_meas_turns[j];
                         arm_from[j] = (m < lo) ? lo : ((m > hi) ? hi : m);
                     }

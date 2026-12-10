@@ -584,6 +584,78 @@ static void test_residual_bounds(void)
           "accepted a NaN reference");
 }
 
+/*
+ * POLICY MODE (protocol v13). The pure-RL policy's residual is its ABSOLUTE
+ * target minus the standing pose, and a swing knee is 70 degrees from that
+ * pose. In gait mode that is a diverged policy and must be refused; in policy
+ * mode it is a normal stride and must not be - a refusal there is a healthy
+ * robot faulting mid-step. Both directions are checked, so neither mode's
+ * limits can leak into the other's.
+ */
+static void arm_policy(void)
+{
+    safety_init();
+    safety_policy_mode(1);
+    memset(s_ref, 0, sizeof(s_ref));
+    s_seq = 0;
+    s_disarm_calls = 0;
+    s_arm_requests = 0;
+    s_clear_latched_calls = 0;
+    s_closed_loop  = 1;
+
+    safety_tick(0);                       /* BOOT -> IDLE */
+
+    float t[NEXUS_NUM_JOINTS];
+    for (int j = 0; j < NEXUS_NUM_JOINTS; j++)
+    {
+        s_ref[j] = g_policy_stand_turns[j];
+    }
+    nexus_cmd_t c = make_cmd(0.0f, NEXUS_CMD_ENABLE | NEXUS_CMD_POLICY);
+    (void)safety_accept_command(&c, s_ref, t);
+}
+
+static void test_policy_mode(void)
+{
+    float t[NEXUS_NUM_JOINTS];
+    const int knee = NEXUS_J_L_KNEE_PITCH;
+    /* a swing knee: 92 deg bent, the most the policy used in simulation */
+    const float swing = 92.0f / 360.0f;
+
+    printf("policy mode accepts the policy's swing knee; the stored gait refuses it\n");
+    arm_policy();
+    CHECK(safety_state() == SAFETY_ARMED, "did not arm in policy mode");
+    CHECK(safety_is_policy_mode() == 1, "policy mode did not stick");
+    CHECK(safety_joint_limits() == g_policy_joint_limit, "wrong envelope in policy mode");
+
+    nexus_cmd_t c = make_cmd(0.0f, NEXUS_CMD_ENABLE | NEXUS_CMD_POLICY);
+    c.residual[knee] = swing - g_policy_stand_turns[knee];
+    CHECK(safety_accept_command(&c, s_ref, t) == 1,
+          "policy mode refused a 92 deg knee - a working policy would fault mid-stride");
+    CHECK(fabsf(t[knee] - swing) < 1e-6f, "the drive was not given the target: %f",
+          (double)t[knee]);
+
+    arm(0.0f);
+    CHECK(safety_is_policy_mode() == 0, "safety_init left policy mode on");
+    CHECK(safety_joint_limits() == g_joint_limit, "wrong envelope for the stored gait");
+    c = make_cmd(0.0f, NEXUS_CMD_ENABLE);
+    c.residual[knee] = SAFETY_MAX_RESIDUAL_TURNS * 0.9f;
+    s_ref[knee] = swing - c.residual[knee];
+    CHECK(safety_accept_command(&c, s_ref, t) == 0,
+          "the stored gait accepted a 92 deg knee, past its envelope");
+
+    printf("policy mode still refuses a target past its own envelope\n");
+    arm_policy();
+    c = make_cmd(0.0f, NEXUS_CMD_ENABLE | NEXUS_CMD_POLICY);
+    c.residual[knee] = (g_policy_joint_limit[knee].max_turns + 2.0f / 360.0f) -
+                       g_policy_stand_turns[knee];
+    CHECK(safety_accept_command(&c, s_ref, t) == 0,
+          "policy mode accepted a knee past its envelope");
+    c = make_cmd(0.0f, NEXUS_CMD_ENABLE | NEXUS_CMD_POLICY);
+    c.residual[NEXUS_J_R_HIP_ROLL] = 50.0f / 360.0f;
+    CHECK(safety_accept_command(&c, s_ref, t) == 0,
+          "policy mode accepted a 50 deg hip roll, past the policy's 45");
+}
+
 int main(void)
 {
     printf("safety.c host tests\n-------------------\n");
@@ -603,6 +675,7 @@ int main(void)
     test_arms_the_drives_before_commanding();
     test_drives_that_never_arm_fault();
     test_residual_bounds();
+    test_policy_mode();
 
     printf("-------------------\n%s (%d failure%s)\n",
            s_fail ? "FAILED" : "PASSED", s_fail, s_fail == 1 ? "" : "s");

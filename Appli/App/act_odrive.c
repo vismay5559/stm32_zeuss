@@ -145,6 +145,8 @@ static uint8_t  s_have_target;
    robot_config.c; the Pi may replace it while disarmed. */
 static drive_gains_t s_gains[NEXUS_NUM_JOINTS];
 static uint8_t       s_gains_loaded;
+/* Policy mode: arm with g_policy_gains, not s_gains - see act_use_policy_gains. */
+static uint8_t       s_policy_gains;
 
 /* Ticks since each joint last reported a position. Written from the FDCAN
    ISRs and from the tick, so every access is inside a critical section. */
@@ -581,27 +583,40 @@ static void put_f32_le(uint8_t *p, float v)
 static void send_gains(void)
 {
     uint8_t data[8];
+    const drive_gains_t *g = s_policy_gains ? g_policy_gains : s_gains;
 
     for (int j = 0; j < NEXUS_NUM_JOINTS; j++)
     {
         uint8_t  bus  = (uint8_t)(j / ODRV_NODES_PER_BUS);
         uint32_t node = (uint32_t)(j % ODRV_NODES_PER_BUS) + 1u;
 
-        if (s_gains[j].pos_gain >= 0.0f)
+        if (g[j].pos_gain >= 0.0f)
         {
             memset(data, 0, sizeof(data));
-            put_f32_le(&data[0], s_gains[j].pos_gain);
+            put_f32_le(&data[0], g[j].pos_gain);
             tx_enqueue(bus, (node << 5) | ODRV_CMD_SET_POS_GAIN, data);
         }
-        if ((s_gains[j].vel_gain >= 0.0f) && (s_gains[j].vel_int_gain >= 0.0f))
+        if ((g[j].vel_gain >= 0.0f) && (g[j].vel_int_gain >= 0.0f))
         {
             memset(data, 0, sizeof(data));
-            put_f32_le(&data[0], s_gains[j].vel_gain);
-            put_f32_le(&data[4], s_gains[j].vel_int_gain);
+            put_f32_le(&data[0], g[j].vel_gain);
+            put_f32_le(&data[4], g[j].vel_int_gain);
             tx_enqueue(bus, (node << 5) | ODRV_CMD_SET_VEL_GAINS, data);
         }
     }
     act_tx_pump();
+}
+
+/*
+ * Policy mode arms with the policy's trained PD (g_policy_gains), whatever the
+ * Pi has pushed: the policy only ever saw that PD, and pushed gains are the
+ * stored gait's tuning - an integrator there would be a controller the policy
+ * never met. The pushed gains are kept, not overwritten, and the stored gait
+ * arms with them again once this is cleared. Takes effect at the next arm.
+ */
+void act_use_policy_gains(uint8_t on)
+{
+    s_policy_gains = (on != 0u) ? 1u : 0u;
 }
 
 uint8_t act_set_gains(const drive_gains_t gains[NEXUS_NUM_JOINTS])

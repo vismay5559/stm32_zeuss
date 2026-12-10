@@ -152,6 +152,11 @@ uint8_t act_get_sent_targets(float out[NEXUS_NUM_JOINTS]);
  */
 uint8_t act_set_gains(const drive_gains_t gains[NEXUS_NUM_JOINTS]);
 
+/* Arm with g_policy_gains (policy mode, NEXUS_CMD_POLICY) instead of the
+   pushed or default gains. Takes effect at the next arm - see act_odrive.c. */
+void act_use_policy_gains(uint8_t on);
+
+
 /* The gains currently in force. */
 void act_get_gains(drive_gains_t out[NEXUS_NUM_JOINTS]);
 

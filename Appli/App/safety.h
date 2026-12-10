@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "link_proto.h"
 #include "health.h"
+#include "robot_config.h"   /* joint_limit_t, for safety_joint_limits */
 
 /*
  * What the robot is allowed to do right now.
@@ -84,6 +85,16 @@ typedef enum
  */
 #define SAFETY_MAX_RESIDUAL_TURNS  (0.1f)
 
+/*
+ * Policy mode (NEXUS_CMD_POLICY): the residual is the pure-RL policy's ABSOLUTE
+ * target minus a fixed standing pose, not a nudge on a gait, and its knee alone
+ * reaches 79 degrees from that pose. What bounds it is g_policy_joint_limit,
+ * checked on the sum exactly as in gait mode; this cap only has to sit beyond
+ * the envelope's widest span (the knee, 107 degrees) so it never refuses a
+ * target the envelope allows.
+ */
+#define SAFETY_MAX_POLICY_RESIDUAL_TURNS  (0.35f)
+
 /* Consecutive rejected commands before the link is treated as untrustworthy. */
 #define SAFETY_MAX_REJECTS     10u
 
@@ -152,6 +163,19 @@ void safety_tick(uint32_t faults);
 uint8_t safety_accept_command(const nexus_cmd_t *cmd,
                               const float ref_turns[NEXUS_NUM_JOINTS],
                               float targets_out[NEXUS_NUM_JOINTS]);
+
+/*
+ * Policy mode or the stored gait, for the checks above: 1 bounds every target
+ * by g_policy_joint_limit and the residual by SAFETY_MAX_POLICY_RESIDUAL_TURNS,
+ * 0 by g_joint_limit and SAFETY_MAX_RESIDUAL_TURNS. app.c sets it from
+ * NEXUS_CMD_POLICY before each command while the board is not armed, and the
+ * arm latches it. 0 at safety_init().
+ */
+void safety_policy_mode(uint8_t on);
+uint8_t safety_is_policy_mode(void);
+
+/* The envelope in force: g_policy_joint_limit or g_joint_limit. */
+const joint_limit_t *safety_joint_limits(void);
 
 /* Which of the four states the robot is in right now. */
 safety_state_t safety_state(void);

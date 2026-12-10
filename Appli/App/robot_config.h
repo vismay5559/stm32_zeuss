@@ -319,6 +319,54 @@ extern const drive_gains_t g_drive_gains[NEXUS_NUM_JOINTS];
 extern const float g_friction_ff_nm[NEXUS_NUM_JOINTS];
 
 /* ===================================================================== */
+/*  Policy mode (NEXUS_CMD_POLICY, protocol v13)                          */
+/* ===================================================================== */
+
+/*
+ * The pure-RL policy lower_ankle_v1 (zeus_control_interface/policy/
+ * lower_ankle_v1/manifest.json, trained on Lower_4Dec, 2026-12-07) outputs
+ * ABSOLUTE joint targets at 50 Hz. In policy mode the board's reference is a
+ * fixed pose - the policy's standing pose - so the residual the Pi sends is
+ * the target minus that pose and the drives track the target exactly, with no
+ * gait feed-forward in between. robot_config.c derives every number below from
+ * the manifest; test_robot_config.c checks them against it.
+ *
+ * SIGNS. The policy's convention is not this board's. Both legs, the policy:
+ * hip pitch + = leg forward, knee - = bent, ankle + = toes up, hip roll + =
+ * foot inward. This board (zeus.urdf, g_joint_dir): hip pitch + = leg back,
+ * knee + = bent, ankle + = toes down, hip roll + = foot to the robot's left.
+ * So policy = -board on every pitch joint and on the left hip roll, and
+ * policy = +board on the right hip roll. Measured, not assumed: each joint
+ * nudged in the policy's MuJoCo model and in zeus_kinematics, and the foot's
+ * motion compared (2026-12-10). The policy package's own default map assumed
+ * the CAD's raw axes and had the left hip pitch, left knee and right ankle
+ * reversed.
+ */
+#define ROBOT_POLICY_NAME        "lower_ankle_v1"
+#define ROBOT_POLICY_CYCLE_S     1.0f    /* the policy's gait clock, s            */
+
+/*
+ * Phase the clock holds at through the soft start, and starts from on WALK.
+ * Training started every episode at a random phase, so any start is one it
+ * has seen; 0 is the left foot's stance starting, the right foot half a
+ * period behind - the policy's own phase 0.
+ */
+#define ROBOT_POLICY_HOLD_PHASE  0.0f
+
+/* The standing pose, output turns, board convention: hip pitch -0.2 rad,
+   knee +0.4, ankle -0.2 (the sole flat), hip roll 0, both legs. */
+extern const float g_policy_stand_turns[NEXUS_NUM_JOINTS];
+
+/* The policy's whole trained target range, board convention, plus 2 degrees.
+   It can never command outside this, so safety.c refusing a target here means
+   something is broken, not that the policy reached far. */
+extern const joint_limit_t g_policy_joint_limit[NEXUS_NUM_JOINTS];
+
+/* The policy's trained PD as ODrive gains, no integrator. The stored gait keeps
+   g_drive_gains and whatever the Pi pushes; policy mode always arms with these. */
+extern const drive_gains_t g_policy_gains[NEXUS_NUM_JOINTS];
+
+/* ===================================================================== */
 /*  Spring encoders                                                       */
 /* ===================================================================== */
 

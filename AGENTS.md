@@ -46,8 +46,9 @@ the soldering reference.
 ## The Pi side
 
 **[`zeus_8dof_deploy`](https://github.com/Maverick280306/zeus_8dof_deploy)** is
-the live ROS 2 workspace. It holds the RL policy (`z1_softland_tol05`), the
-URDF, and `zeus_link`, which is the only thing that opens the serial port.
+the live ROS 2 workspace. It holds the RL policy (`lower_ankle_v1` since
+2026-12-10, trained on the Lower_4Dec model), the URDF, and `zeus_link`, which
+is the only thing that opens the serial port.
 
 > **Two older workspaces are retired. Do not read them for current facts and do
 > not change them**: `vismay5559/zeus_26` (the pre-policy workspace) and
@@ -56,14 +57,23 @@ URDF, and `zeus_link`, which is the only thing that opens the serial port.
 
 **The STM32 does the robot. The Pi does the policy.** The board owns all
 real-time sensing, the state estimate, the stored gait and every safety
-decision. The policy answers with a **residual**:
+decision. The Pi answers with a **residual**:
 
 ```
-drive target = stored gait (ref_angle) + residual
+drive target = ref_angle + residual
 ```
 
-So a policy sending zeros walks the stored gait, and a policy that stops
-answering stops the robot.
+What `ref_angle` is depends on how the board was armed (protocol v13):
+
+- **Stored gait** (GAIT HOLD / GAIT WALK): the mechanical lead's hard-coded
+  gait, sent zero residual, so the robot walks the stored gait.
+- **Policy mode** (`NEXUS_CMD_POLICY`, START / WALK): the pure-RL policy
+  `lower_ankle_v1` outputs ABSOLUTE joint targets. The reference is its
+  standing pose, fixed, on its own 1.0 s clock, with no feed-forward, its own
+  trained gains and its own joint envelope. The Pi sends target minus that
+  pose, so the drives track the policy's target exactly.
+
+A Pi that stops answering stops the robot either way.
 
 ## The link
 
@@ -71,9 +81,9 @@ USB CDC. The board is the device, the Pi is the host.
 
 - USB ID **`0483:5740`**. `0483:374x` is the **ST-LINK** — a different chip, the
   debugger and text console, not the data link.
-- **Protocol v12** (the v9 bytes; v11 added the soft-start HOLD and ZERO_ANKLES
+- **Protocol v13** (the v9 bytes; v11 added the soft-start HOLD and ZERO_ANKLES
   command flags and four stream flags; v12 added RETURN, back to standing from
-  the start pose). State packet **426 bytes, board → Pi, every 1 ms**. Command
+  the start pose; v13 added POLICY, policy mode, and its stream flag). State packet **426 bytes, board → Pi, every 1 ms**. Command
   **44 bytes**, Pi → board, ~250 Hz. Gains message 106 bytes.
 - The state packet opens with a contiguous **44-float32 policy block** at byte
   offset 12, so the policy takes one array with no per-field parsing. This is
@@ -202,10 +212,9 @@ Pinocchio's.
 | file | generator | source |
 |---|---|---|
 | `Appli/App/zeus_kinematics_model.h`, `tools/hosttest/zeus_kinematics_ref.h` | `tools/gen_kinematics.py` | `tools/model/zeus.urdf` |
-| `Appli/App/gait/rl/gait_ref.c/.h` | `tools/gen_gait_from_library.py` | `tools/model/gait_library.npz` |
 | `Appli/App/gait/hardcoded/gait_ref.c/.h` | `tools/gen_gait_hardcoded.py` | `tools/model/hardcoded_gait.xlsx` (sha256 in the header) |
 
-Both sources are **vendored** in `tools/model/` with their sha256 pinned beside
+The sources are **vendored** in `tools/model/` with their sha256 pinned beside
 them, because this repo is private and the generators then need nothing
 external — a regeneration here and one in CI read the same bytes. CI checks the
 generated files against both, unconditionally.
@@ -215,24 +224,22 @@ workspace's, which is the one model check CI may not be able to do. Run it after
 pulling the workspace. `tools/model/README.md` has the refresh procedure — all
 four steps together, or CI fails.
 
-**Which gait the board walks is a build option, `NEXUS_GAIT`** (2026-12-04):
+**One firmware carries both ways of walking** (2026-12-10, protocol v13):
 
-| `NEXUS_GAIT` | table | stride | for |
-|---|---|---|---|
-| `hardcoded` (**default**) | the mechanical lead's designed "controlled fall" gait for the Lower_4Dec model, `Zeus_hardcoded_gait_4dec.xlsx` (2026-12-05; replaced the first one, 0.539 s, designed on the previous model) | **0.828398 s** | GAIT HOLD / GAIT WALK, no policy. **The RL policy refuses to enable** - ref_angle is not its stride |
-| `rl` | the stride `z1_softland_tol05` trained on | 1.857507 s | START with the policy |
+| mode | reference | clock | gains | envelope | GUI |
+|---|---|---|---|---|---|
+| stored gait | the mechanical lead's designed "controlled fall" gait for the Lower_4Dec model, `Zeus_hardcoded_gait_4dec.xlsx` (2026-12-05) | **0.828398 s** | `g_drive_gains`, or what the Pi pushed | `g_joint_limit` | GAIT HOLD / GAIT WALK |
+| policy mode | `g_policy_stand_turns`, the policy's standing pose, still | **1.0 s** | `g_policy_gains`, the policy's trained PD | `g_policy_joint_limit`, its whole trained range | START / WALK |
 
-    cmake -DNEXUS_GAIT=rl build-robot && cmake --build build-robot
-
-It has to be a CONFIGURE (`cmake -D...`): `NEXUS_GAIT=rl cmake --build` on an
-already-configured tree never re-reads the option and quietly keeps the old
-gait. It sticks in the cache once set, so switch back the same way. The boot banner
-says which is flashed, down to the workbook's sha256 prefix: `APPLI: stored
-gait hardcoded controlled fall 090947a5, stride 0.828 s`. The hard-coded table
-carries 33% of the measured gearbox friction in its torque column, so
-`g_friction_ff_nm` must stay zero with it. It is walked with zero residual, so
-`test_robot_config` holds it 3 deg inside the envelope rather than adding the
-policy's residual (`GAIT_FOR_POLICY` in the generated header).
+The mode follows `NEXUS_CMD_POLICY` while the board is not armed and is latched
+by the arm. `NEXUS_GAIT` still picks the stored gait's folder, but `hardcoded`
+is the only one: `rl`, the old policy's stride, went with that policy. The boot
+banner says what is flashed: `APPLI: stored gait hardcoded controlled fall
+090947a5, stride 0.828 s` and `APPLI: policy mode lower_ankle_v1, clock 1.000
+s`. The hard-coded table carries 33% of the measured gearbox friction in its
+torque column, so `g_friction_ff_nm` must stay zero with it. It is walked with
+zero residual, so `test_robot_config` holds it 3 deg inside the envelope rather
+than adding a policy's residual (`GAIT_FOR_POLICY` in the generated header).
 
 **`tools/gen_gait.py` and `tools/gen_gait_sheet_select.py` are LEGACY**: they
 built the old 1.26 s `final_humangait.xlsx` gait and still write to the old

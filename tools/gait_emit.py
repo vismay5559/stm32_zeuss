@@ -1,14 +1,11 @@
 """
 The C text of a stored gait: Appli/App/gait/<name>/gait_ref.c and .h.
 
-Shared by the two generators so the two tables differ ONLY in their numbers
-and their provenance comment:
-
-    tools/gen_gait_from_library.py   -> gait/rl/         (the policy's stride)
-    tools/gen_gait_hardcoded.py      -> gait/hardcoded/  (the designed gait)
-
-The firmware builds exactly one of them, chosen by NEXUS_GAIT in
-Appli/CMakeLists.txt. Everything that calls into the table - app.c,
+Used by tools/gen_gait_hardcoded.py -> gait/hardcoded/ (the designed gait),
+the board's only stored gait since 2026-12-10. tools/gen_gait_from_library.py
+wrote gait/rl/, the old policy's stride, from this same template; both went
+with that policy. A new table must come through here too, and NEXUS_GAIT in
+Appli/CMakeLists.txt picks the folder that is built. Everything that calls into the table - app.c,
 soft_start.c, the bench tests - is written against this one API and these
 macro names, so a table that came out of a second, slightly different
 template would compile against a different contract than the one it was

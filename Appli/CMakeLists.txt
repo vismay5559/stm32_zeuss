@@ -101,28 +101,31 @@ set(STM32_LINKER_SCRIPT stm32h7rsxx_ROMxspi2.ld)
 # generated gait_ref.c/.h with the same API.
 #
 #   hardcoded  the mechanical lead's designed gait (tools/gen_gait_hardcoded.py),
-#              walked with GAIT HOLD / GAIT WALK. The RL policy refuses to
-#              enable with it - ref_angle is not its stride.
-#   rl         the stride the policy trained on (tools/gen_gait_from_library.py)
+#              walked with GAIT HOLD / GAIT WALK. The only one since 2026-12-10.
+#
+# The RL policy no longer needs a stored gait of its own: it arms into POLICY
+# MODE (NEXUS_CMD_POLICY, protocol v13), whose reference is its standing pose,
+# so one firmware carries both. `rl`, the old policy's stride, went with that
+# policy.
 #
 # Unlike NEXUS_MODE this has a default, and the environment wins over the cache
 # WHEN CMAKE CONFIGURES. Switch with a configure step, then build:
 #
-#     cmake -DNEXUS_GAIT=rl build-robot && cmake --build build-robot
+#     cmake -DNEXUS_GAIT=<name> build-robot && cmake --build build-robot
 #
-# NOT `NEXUS_GAIT=rl cmake --build build-robot`: a build of a tree that is
+# NOT `NEXUS_GAIT=<name> cmake --build build-robot`: a build of a tree that is
 # already configured does not re-run this file, so the variable is never read
 # and the binary keeps the old gait with nothing said (tried 2026-12-04). The
 # boot banner names the table ("APPLI: stored gait ...") so a flashed board can
 # always be asked.
 if(DEFINED ENV{NEXUS_GAIT})
-    set(NEXUS_GAIT "$ENV{NEXUS_GAIT}" CACHE STRING "Stored gait: hardcoded or rl." FORCE)
+    set(NEXUS_GAIT "$ENV{NEXUS_GAIT}" CACHE STRING "Stored gait: hardcoded." FORCE)
 endif()
-set(NEXUS_GAIT "hardcoded" CACHE STRING "Stored gait: hardcoded or rl.")
-set_property(CACHE NEXUS_GAIT PROPERTY STRINGS hardcoded rl)
+set(NEXUS_GAIT "hardcoded" CACHE STRING "Stored gait: hardcoded.")
+set_property(CACHE NEXUS_GAIT PROPERTY STRINGS hardcoded)
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/App/gait/${NEXUS_GAIT}/gait_ref.c")
     message(FATAL_ERROR "NEXUS_GAIT=${NEXUS_GAIT}: no App/gait/${NEXUS_GAIT}/gait_ref.c "
-                        "- use hardcoded or rl")
+                        "- use hardcoded")
 endif()
 message("NEXUS_GAIT: ${NEXUS_GAIT}")
 
