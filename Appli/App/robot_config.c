@@ -263,6 +263,14 @@ const joint_limit_t g_joint_limit[NEXUS_NUM_JOINTS] = {
  * unloaded (6674-6675 over 50 reads a second for 11 s). The other three read
  * within 7 counts (0.15 deg) of their 11-22 zeros and were left alone.
  *
+ * ALL FOUR RE-ZEROED 2026-12-14, the builder saying every spring was at rest.
+ * The right hip had gone the left knee's way: it read 4909-4915, 62 deg from
+ * 7730, so ROBOT mode rejected every reading (enc_valid bit 2 clear, 0% in
+ * the GUI) while the sensor itself was fine - steady to 6 counts, no MAGL.
+ * The rework moved its sensor or magnet, not its spring. The other three had
+ * drifted 8-21 counts (0.2-0.5 deg) and were re-zeroed with it. Each value is
+ * the median of 18 one-second SENSORS-mode readings that day.
+ *
  * SIGNS, measured 2026-11-23 by hand: drives idle, so the non-backdrivable
  * gearboxes hold the motor side and a push on the foot winds only the spring.
  * Each foot pushed backward (positive hip pitch in the URDF: the leg swings
@@ -278,10 +286,10 @@ const joint_limit_t g_joint_limit[NEXUS_NUM_JOINTS] = {
  * positive - consistent only with both right signs inverted.
  */
 const spring_enc_cal_t g_spring_enc[NEXUS_NUM_ENCODERS] = {
-    /* L hip   (PF1)  */ { 13586u, 1.0f },
-    /* L knee  (PD15) */ {  6675u, 1.0f },   /* was 9411; re-zeroed 2026-12-06 */
-    /* R hip   (PD14) */ {  7730u, -1.0f },
-    /* R knee  (PF5)  */ {  6033u, -1.0f },
+    /* L hip   (PF1)  */ { 13565u, 1.0f },   /* was 13586; 2026-12-14 */
+    /* L knee  (PD15) */ {  6665u, 1.0f },   /* was 6675 (9411 until 12-06); 2026-12-14 */
+    /* R hip   (PD14) */ {  4912u, -1.0f },  /* was 7730 - 62 deg off; 2026-12-14 */
+    /* R knee  (PF5)  */ {  6025u, -1.0f },  /* was 6033; 2026-12-14 */
 };
 
 #define ENC_COUNTS       16384u          /* AS5047P is 14-bit over a full turn */
