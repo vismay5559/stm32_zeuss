@@ -300,12 +300,19 @@ static float s_gait_tau_nm[NEXUS_NUM_JOINTS];
  * s_meas_turns is the pose the drives report, and s_pose_ok whether every
  * joint has a finite, recent one. An arm has to ramp FROM somewhere: with a
  * joint missing there is no honest starting point, so the arm waits.
+ *
+ * Except BACK TO STANDING (2026-12-13): it arms whichever joints DO have a
+ * pose, s_pose_mask, and leaves the rest alone - so a robot with one live
+ * drive can still send that joint home. The others are never asked into
+ * closed loop (act_set_active_mask), and their reference is the standing pose
+ * itself, so nothing about them moves.
  */
 static float   s_cmd_ref_turns[NEXUS_NUM_JOINTS];
 static float   s_hold_pose_turns[NEXUS_NUM_JOINTS];
 static float   s_hold_tau_nm[NEXUS_NUM_JOINTS];
 static float   s_meas_turns[NEXUS_NUM_JOINTS];
 static uint8_t s_pose_ok;
+static uint8_t s_pose_mask;          /* bit j: joint j has such a pose        */
 static uint8_t s_zero_prev;          /* ZERO_ANKLES on the previous command   */
 static uint8_t s_ankles_zeroed;      /* ZERO_ANKLES carried out since boot    */
 static uint16_t s_arm_blocked;       /* ticks left to report ARM_BLOCKED      */
@@ -582,6 +589,7 @@ void app_init(void)
     act_use_policy_gains(0u);
     build_hold_pose();
     s_pose_ok       = 0;
+    s_pose_mask     = 0;
     s_zero_prev     = 0;
     s_ankles_zeroed = 0;
     s_arm_blocked   = 0;
@@ -836,15 +844,16 @@ static void build_and_send_state(imu_sample_t *imu_out, uint8_t *enc_valid_out)
      */
     /* The pose the drives report, and whether it is complete enough to arm
        from - see s_pose_ok. */
-    s_pose_ok = 1u;
+    s_pose_mask = 0u;
     for (int j = 0; j < NEXUS_NUM_JOINTS; j++)
     {
         s_meas_turns[j] = act.pos[j];
-        if (!isfinite(act.pos[j]) || (act.pos_age[j] > POSE_STALE_TICKS))
+        if (isfinite(act.pos[j]) && (act.pos_age[j] <= POSE_STALE_TICKS))
         {
-            s_pose_ok = 0u;
+            s_pose_mask = (uint8_t)(s_pose_mask | (1u << j));
         }
     }
+    s_pose_ok = (s_pose_mask == (uint8_t)((1u << NEXUS_NUM_JOINTS) - 1u)) ? 1u : 0u;
 
     /* Not armed - for any reason - means the next arm ramps again. */
     if (safety_state() != SAFETY_ARMED)
@@ -898,7 +907,22 @@ static void build_and_send_state(imu_sample_t *imu_out, uint8_t *enc_valid_out)
 
     if (safety_state() == SAFETY_ARMED)
     {
-        soft_start_measured(s_meas_turns, s_pose_ok);
+        /*
+         * Armed, "complete" means every joint the arm covers. A joint outside
+         * a partial arm is measured as standing exactly at home, so the HOME
+         * trim leaves it alone - it is never sent a target anyway.
+         */
+        uint8_t active = act_active_mask();
+
+        for (int j = 0; j < NEXUS_NUM_JOINTS; j++)
+        {
+            if ((((unsigned)active >> (unsigned)j) & 1u) == 0u)
+            {
+                s_meas_turns[j] = 0.0f;
+            }
+        }
+        soft_start_measured(s_meas_turns,
+                            ((s_pose_mask & active) == active) ? 1u : 0u);
         soft_start_tick(s_drive_ref_turns, s_gait_vel_turns, s_gait_tau_nm,
                         s_hold_pose_turns, s_hold_tau_nm,
                         s_cmd_ref_turns, ff_vel, ff_tau);
@@ -1072,7 +1096,24 @@ void app_run(void)
                 set_policy_mode((enabled && (cmd.flags & NEXUS_CMD_POLICY)) ? 1u : 0u);
             }
 
-            if (enabled && !armed && !s_pose_ok)
+            /*
+             * BACK TO STANDING out of idle arms whatever has a pose (see
+             * s_pose_mask) - and lets go of any of those that then cannot
+             * reach closed loop (safety_partial_arm). Every other arm needs
+             * all eight. Set only while disarmed: an arm keeps what it began
+             * with.
+             */
+            uint8_t partial = (enabled && !armed && (cmd.flags & NEXUS_CMD_RETURN) &&
+                               (s_pose_mask != 0u)) ? 1u : 0u;
+
+            if (!armed)
+            {
+                safety_partial_arm(partial);
+                act_set_active_mask(partial ? s_pose_mask
+                                            : (uint8_t)((1u << NEXUS_NUM_JOINTS) - 1u));
+            }
+
+            if (enabled && !armed && !s_pose_ok && !partial)
             {
                 /*
                  * No complete pose to ramp from: a drive reporting NaN (the
@@ -1114,7 +1155,10 @@ void app_run(void)
                         const joint_limit_t *lim = safety_joint_limits();
                         float lo = lim[j].min_turns + ARM_LIMIT_MARGIN_TURNS;
                         float hi = lim[j].max_turns - ARM_LIMIT_MARGIN_TURNS;
-                        float m  = s_meas_turns[j];
+                        /* A joint outside a partial arm starts - and stays -
+                           at the standing pose: never sent, but the target
+                           must still pass safety_accept_command. */
+                        float m  = (((unsigned)s_pose_mask >> (unsigned)j) & 1u) ? s_meas_turns[j] : 0.0f;
                         arm_from[j] = (m < lo) ? lo : ((m > hi) ? hi : m);
                     }
                     ref = arm_from;
@@ -1283,7 +1327,7 @@ void app_run(void)
              * the robot refuses to arm.
              */
             printf("%s | loop max %lu us | overruns %lu | can drop %lu/%lu | "
-                   "tec %u/%u | notCL 0x%03X | usb drop %lu | rej %lu | "
+                   "tec %u/%u | notCL 0x%03X arm 0x%02X pose 0x%02X | usb drop %lu | rej %lu | "
                    "enc stall %lu/err %lu | imu rec %lu | "
                    "health 0x%02lX watching 0x%02lX blink %u\r\n",
                    safety_state_name(),
@@ -1293,6 +1337,7 @@ void app_run(void)
                    (unsigned)act_tx_error_count(0),
                    (unsigned)act_tx_error_count(1),
                    (unsigned)act_not_closed_loop_mask(),
+                   (unsigned)act_active_mask(), (unsigned)s_pose_mask,
                    (unsigned long)link_usb_tx_dropped(),
                    (unsigned long)safety_rejected(),
                    (unsigned long)enc_stalls(),

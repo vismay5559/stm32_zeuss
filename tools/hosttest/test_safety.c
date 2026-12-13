@@ -19,6 +19,8 @@
 static int     s_disarm_calls;
 static int     s_arm_requests;
 static uint8_t s_closed_loop = 1;   /* drives are ready unless a test says not */
+static int     s_drop_calls;
+static uint8_t s_drop_leaves = 1;   /* act_drop_not_closed_loop: a joint is left */
 
 static int s_clear_latched_calls;
 
@@ -27,6 +29,15 @@ void act_disarm(void)             { s_disarm_calls++; }
 uint8_t act_is_armed(void)        { return 0; }
 void act_request_arm(void)        { s_arm_requests++; }
 uint8_t act_all_closed_loop(void) { return s_closed_loop; }
+uint8_t act_drop_not_closed_loop(void)
+{
+    s_drop_calls++;
+    if (s_drop_leaves)
+    {
+        s_closed_loop = 1;          /* what is left is all in closed loop */
+    }
+    return s_drop_leaves;
+}
 
 /* ---- harness --------------------------------------------------------- */
 
@@ -144,8 +155,15 @@ static void test_boot_refuses_commands(void)
     CHECK(safety_accept_command(&c, s_ref, t) == 0,
           "accepted a command before the subsystems were healthy");
 
-    safety_tick(0);
-    CHECK(safety_state() == SAFETY_IDLE, "did not reach IDLE once healthy");
+    /*
+     * But not a silent CAN bus (2026-12-13): with every drive on one leg
+     * unpowered the board sat in BOOT for good, and the one live drive on the
+     * other leg could not be sent home. Arming checks the drives itself.
+     */
+    safety_tick(HEALTH_CAN2);
+    CHECK(safety_state() == SAFETY_IDLE,
+          "a silent CAN bus held BOOT (%s) - one live drive could never go home",
+          safety_state_name());
 
     c = make_cmd(0.0f, NEXUS_CMD_ENABLE);
     CHECK(safety_accept_command(&c, s_ref, t) == 1, "refused a good command from IDLE");
@@ -532,6 +550,57 @@ static void test_drives_that_never_arm_fault(void)
 }
 
 /*
+ * BACK TO STANDING with a drive that reports a position but cannot run - the
+ * right knee, NOT_CALIBRATED, 2026-12-05. A partial arm lets that drive go
+ * and arms the rest; a full arm still faults (the test above); and a partial
+ * arm with nothing left faults too. Failing the first case means one bad drive
+ * keeps every good one from going home.
+ */
+static void test_partial_arm_drops_stragglers(void)
+{
+    printf("a partial arm drops the drives that cannot reach closed loop\n");
+
+    float t[NEXUS_NUM_JOINTS];
+
+    for (int left = 1; left >= 0; left--)
+    {
+        safety_init();
+        memset(s_ref, 0, sizeof(s_ref));
+        s_seq          = 0;
+        s_disarm_calls = 0;
+        s_drop_calls   = 0;
+        s_closed_loop  = 0;
+        s_drop_leaves  = (uint8_t)left;
+        safety_tick(0);
+        safety_partial_arm(1);
+
+        uint8_t accepted = 0;
+        for (unsigned i = 0; i < SAFETY_ARM_TIMEOUT_CMDS; i++)
+        {
+            nexus_cmd_t c = make_cmd(0.0f, NEXUS_CMD_ENABLE | NEXUS_CMD_RETURN);
+            accepted = safety_accept_command(&c, s_ref, t);
+        }
+
+        CHECK(s_drop_calls == 1, "dropped %d times, expected once at the timeout",
+              s_drop_calls);
+        if (left)
+        {
+            CHECK(accepted && (safety_state() == SAFETY_ARMED),
+                  "partial arm %s with a live drive left after dropping the dead one",
+                  safety_state_name());
+        }
+        else
+        {
+            CHECK(safety_state() == SAFETY_FAULT,
+                  "partial arm %s with no drive left - should fault", safety_state_name());
+        }
+    }
+
+    s_drop_leaves = 1;
+    safety_partial_arm(0);
+}
+
+/*
  * The residual is a correction, not a trajectory.
  *
  * Two separate bounds, and both matter. A policy that emits a large value must
@@ -674,6 +743,7 @@ int main(void)
     test_good_command_passes_through_intact();
     test_arms_the_drives_before_commanding();
     test_drives_that_never_arm_fault();
+    test_partial_arm_drops_stragglers();
     test_residual_bounds();
     test_policy_mode();
 

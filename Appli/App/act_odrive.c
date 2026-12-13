@@ -208,6 +208,21 @@ static volatile uint8_t s_can_ready;
 static uint8_t  s_arming;
 static uint32_t s_arm_repeat;
 
+/*
+ * The joints an arm covers: bit j for joint j. All eight, except for a
+ * BACK TO STANDING with drives missing (app.c, 2026-12-13): then only the ones
+ * that report a position. A joint outside the mask is never asked into closed
+ * loop and never sent a position, so a drive that powers up mid-run does not
+ * jump to a target nobody computed for it. IDLE still goes to all eight.
+ */
+#define ACT_ALL_JOINTS  ((uint8_t)((1u << NEXUS_NUM_JOINTS) - 1u))
+static uint8_t  s_active = ACT_ALL_JOINTS;
+
+static uint8_t joint_active(int j)
+{
+    return (uint8_t)(((unsigned)s_active >> (unsigned)j) & 1u);
+}
+
 /* Bus health. Bus-off is the one that matters: the peripheral stops
    transmitting entirely and never restarts on its own. */
 static uint32_t s_bus_off_count[2];
@@ -376,6 +391,7 @@ void act_init(void)
     }
 
     s_disarmed      = 0;
+    s_active        = ACT_ALL_JOINTS;
     s_disarm_repeat = 0;
     s_arming        = 0;
     s_arm_repeat    = 0;
@@ -554,7 +570,8 @@ static void request_all_closed_loop(void)
          * that is happily in closed loop is not free - the drive processes the
          * state request - and it would fight a drive that is mid-transition.
          */
-        if (s_telem.axis_state[j] != ODRV_AXIS_STATE_CLOSED_LOOP_CONTROL)
+        if (joint_active(j) &&
+            (s_telem.axis_state[j] != ODRV_AXIS_STATE_CLOSED_LOOP_CONTROL))
         {
             send_axis_state(bus, node, ODRV_AXIS_STATE_CLOSED_LOOP_CONTROL);
         }
@@ -684,6 +701,10 @@ void act_request_arm(void)
         uint8_t  bus  = (uint8_t)(j / ODRV_NODES_PER_BUS);
         uint32_t node = (uint32_t)(j % ODRV_NODES_PER_BUS) + 1u;
 
+        if (!joint_active(j))
+        {
+            continue;
+        }
         memset(data, 0, sizeof(data));
         data[0] = (uint8_t)ODRV_CONTROL_POSITION;
         data[4] = (uint8_t)ODRV_INPUT_PASSTHROUGH;
@@ -707,7 +728,7 @@ void act_request_arm(void)
         uint8_t  bus  = (uint8_t)(j / ODRV_NODES_PER_BUS);
         uint32_t node = (uint32_t)(j % ODRV_NODES_PER_BUS) + 1u;
 
-        if (s_telem.axis_error[j] != 0u)
+        if (joint_active(j) && (s_telem.axis_error[j] != 0u))
         {
             tx_enqueue(bus, (node << 5) | ODRV_CMD_CLEAR_ERRORS, data);
         }
@@ -735,7 +756,48 @@ uint16_t act_not_closed_loop_mask(void)
 
 uint8_t act_all_closed_loop(void)
 {
-    return (act_not_closed_loop_mask() == 0u) ? 1u : 0u;
+    /* Every joint the arm covers - see s_active. */
+    return ((act_not_closed_loop_mask() & s_active) == 0u) ? 1u : 0u;
+}
+
+void act_set_active_mask(uint8_t mask)
+{
+    /* Only between arms: changing what an arm covers halfway through would
+       leave a drive holding a position nobody is updating. */
+    if (!s_have_target && !s_arming)
+    {
+        s_active = (uint8_t)(mask & ACT_ALL_JOINTS);
+    }
+}
+
+uint8_t act_active_mask(void)
+{
+    return s_active;
+}
+
+uint8_t act_drop_not_closed_loop(void)
+{
+    uint8_t drop = (uint8_t)(act_not_closed_loop_mask() & s_active);
+
+    /*
+     * Send IDLE to each one dropped: it was asked into closed loop and may
+     * still get there, and a drive in closed loop that is never sent a
+     * position holds wherever it happens to be - stiff, and not on any
+     * reference the board knows about.
+     */
+    for (int j = 0; j < NEXUS_NUM_JOINTS; j++)
+    {
+        if (((unsigned)drop >> (unsigned)j) & 1u)
+        {
+            send_axis_state((uint8_t)(j / ODRV_NODES_PER_BUS),
+                            (uint32_t)(j % ODRV_NODES_PER_BUS) + 1u,
+                            ODRV_AXIS_STATE_IDLE);
+        }
+    }
+    act_tx_pump();
+
+    s_active = (uint8_t)(s_active & (uint8_t)~drop);
+    return (s_active != 0u) ? 1u : 0u;
 }
 
 uint32_t act_bus_off_count(uint8_t bus)
@@ -1086,6 +1148,11 @@ void act_tick_1khz(void)
          * three fields flip: a position flipped without its feedforwards is a
          * joint commanded one way and pushed the other.
          */
+        if (!joint_active(j))
+        {
+            continue;   /* not in this arm - see s_active */
+        }
+
         const float dir = g_joint_dir[j];
         const float enc = g_joint_enc_ratio[j];   /* motor-side encoder: x N */
         send_input_pos(bus, node, dir * enc * s_out[j], dir * enc * vel_ff,

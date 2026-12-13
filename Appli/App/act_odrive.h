@@ -265,6 +265,23 @@ uint8_t act_all_closed_loop(void);
 uint16_t act_not_closed_loop_mask(void);
 
 /*
+ * Which joints the next arm covers, bit j for joint j - all eight unless set
+ * otherwise. Ignored while armed or arming. A joint outside the mask is never
+ * asked into closed loop or sent a position; act_all_closed_loop() looks only
+ * at the joints inside it. For BACK TO STANDING with drives missing (app.c).
+ */
+void    act_set_active_mask(uint8_t mask);
+uint8_t act_active_mask(void);
+
+/*
+ * Take the joints that have not reached closed loop out of the arm, and send
+ * them IDLE. Non-zero if any joint is left. For a partial arm only (safety.c):
+ * a drive that reports a position but cannot run - NOT_CALIBRATED, say - must
+ * not stop the others going home.
+ */
+uint8_t act_drop_not_closed_loop(void);
+
+/*
  * Poll both buses for protocol errors and drive bus-off recovery.
  *
  * Call once per tick. A bus that reaches bus-off stays there forever

@@ -38,6 +38,7 @@ static uint8_t        s_needs_rearm;
 /* Enabled commands spent waiting for the drives to reach closed loop. */
 static uint32_t       s_arm_wait;
 static uint8_t        s_policy;          /* policy mode - see safety_policy_mode */
+static uint8_t        s_partial;         /* partial arm - see safety_partial_arm */
 
 void safety_init(void)
 {
@@ -46,6 +47,7 @@ void safety_init(void)
     s_reject_run  = 0;
     s_have_seq    = 0;
     s_policy      = 0;
+    s_partial     = 0;
     s_last_seq    = 0;
     s_seq_valid   = 0;
     s_needs_rearm = 0;
@@ -106,8 +108,15 @@ void safety_tick(uint32_t faults)
          * Leave BOOT only once nothing that is being watched is faulted.
          * health_faults() is already masked by health_expected(), so on a
          * partially wired bench this reflects exactly what is plugged in.
+         *
+         * Except the CAN buses (2026-12-13). A bus with every drive on it
+         * unpowered held the board in BOOT for good, so one live drive on the
+         * other bus could not even be sent home. A silent bus needs no
+         * protecting from here: an arm needs each drive it covers to report a
+         * position and reach closed loop (app.c, act_all_closed_loop), and a
+         * missing drive does neither.
          */
-        if (faults == 0u)
+        if ((faults & ~(uint32_t)(HEALTH_CAN1 | HEALTH_CAN2)) == 0u)
         {
             s_state = SAFETY_IDLE;
         }
@@ -142,6 +151,11 @@ void safety_policy_mode(uint8_t on)
 uint8_t safety_is_policy_mode(void)
 {
     return s_policy;
+}
+
+void safety_partial_arm(uint8_t on)
+{
+    s_partial = (on != 0u) ? 1u : 0u;
 }
 
 const joint_limit_t *safety_joint_limits(void)
@@ -319,11 +333,23 @@ uint8_t safety_accept_command(const nexus_cmd_t *cmd,
     {
         act_request_arm();
 
-        if (++s_arm_wait >= SAFETY_ARM_TIMEOUT_CMDS)
+        if (++s_arm_wait < SAFETY_ARM_TIMEOUT_CMDS)
+        {
+            return 0;
+        }
+
+        /*
+         * A partial arm goes home with whatever made it: a drive that reports
+         * a position but cannot run (the right knee, NOT_CALIBRATED, on
+         * 2026-12-05) is let go rather than faulting the arm for the rest.
+         * A full arm still needs all eight - the gait is not walked short a
+         * joint.
+         */
+        if (!s_partial || !act_drop_not_closed_loop())
         {
             enter_fault();
+            return 0;
         }
-        return 0;
     }
 
     s_arm_wait   = 0;

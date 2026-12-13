@@ -83,7 +83,11 @@ USB CDC. The board is the device, the Pi is the host.
   debugger and text console, not the data link.
 - **Protocol v13** (the v9 bytes; v11 added the soft-start HOLD and ZERO_ANKLES
   command flags and four stream flags; v12 added RETURN, back to standing from
-  the start pose; v13 added POLICY, policy mode, and its stream flag). State packet **426 bytes, board → Pi, every 1 ms**. Command
+  the start pose; v13 added POLICY, policy mode, and its stream flag).
+  Since 2026-12-13 a RETURN out of idle arms **only the joints that report a
+  position** (`s_pose_mask`, `act_set_active_mask`) and drops any that cannot
+  reach closed loop (`safety_partial_arm`); every other arm still needs all
+  eight. A silent CAN bus no longer holds the board in BOOT. State packet **426 bytes, board → Pi, every 1 ms**. Command
   **44 bytes**, Pi → board, ~250 Hz. Gains message 106 bytes.
 - The state packet opens with a contiguous **44-float32 policy block** at byte
   offset 12, so the policy takes one array with no per-field parsing. This is

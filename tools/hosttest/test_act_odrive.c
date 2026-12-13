@@ -633,6 +633,92 @@ static void test_it_keeps_asking_until_every_motor_confirms(void)
           "the joint that dropped out was not the one restarted");
 }
 
+/*
+ * BACK TO STANDING with only some drives alive (2026-12-13). The arm covers
+ * the joints in the mask and nothing else: only they are asked into closed
+ * loop and sent positions, and "all running" means all of THEM. Failing here
+ * means either one live drive can never go home (waiting on dead ones), or a
+ * drive outside the arm is driven to a target nobody computed for it.
+ */
+static void test_a_partial_arm_touches_only_its_joints(void)
+{
+    printf("a partial arm drives only the joints it covers\n");
+
+    fresh_board();
+    CHECK(act_active_mask() == 0xFFu, "a fresh board arms 0x%02X, expected all eight",
+          act_active_mask());
+
+    const uint8_t mask = (uint8_t)((1u << 0) | (1u << 6));   /* L hip pitch, R knee */
+    act_set_active_mask(mask);
+    act_request_arm();
+
+    CHECK(count_of_cmd(CMD_SET_STATE) == 2u,
+          "%u closed-loop requests for a two-joint arm", count_of_cmd(CMD_SET_STATE));
+    CHECK(count_of_cmd(CMD_SET_CTRL_MODE) == 2u,
+          "%u control-mode frames for a two-joint arm", count_of_cmd(CMD_SET_CTRL_MODE));
+    CHECK(sent_to(0, CMD_SET_STATE) && sent_to(6, CMD_SET_STATE),
+          "the two covered joints were not the ones asked into closed loop");
+
+    /* Changing the mask mid-arm is ignored. */
+    act_set_active_mask(0xFFu);
+    CHECK(act_active_mask() == mask, "the mask changed mid-arm to 0x%02X", act_active_mask());
+
+    /* Its two joints confirm; the six dead drives never say anything. */
+    drive_reports_state(0, 0u, (uint8_t)ODRV_AXIS_STATE_CLOSED_LOOP_CONTROL);
+    CHECK(act_all_closed_loop() == 0u, "ready with one of its two joints running");
+    drive_reports_state(6, 0u, (uint8_t)ODRV_AXIS_STATE_CLOSED_LOOP_CONTROL);
+    CHECK(act_all_closed_loop() == 1u,
+          "both covered joints running, yet not ready - waiting on drives it does not cover");
+
+    host_can_forget_sent();
+    set_all_targets(0.0f);
+    cmd_ticks(2);
+    CHECK(count_of_cmd(CMD_SET_INPUT_POS) == 4u,
+          "%u position frames over two command ticks, expected 2 joints x 2",
+          count_of_cmd(CMD_SET_INPUT_POS));
+    for (int j = 0; j < NEXUS_NUM_JOINTS; j++)
+    {
+        uint8_t in = (uint8_t)(((unsigned)mask >> (unsigned)j) & 1u);
+        CHECK((sent_to(j, CMD_SET_INPUT_POS) != NULL) == (in != 0u),
+              "joint %d %s a position", j, in ? "was not sent" : "outside the arm was sent");
+    }
+
+    /* Disarm still idles all eight, covered or not. */
+    host_can_forget_sent();
+    act_disarm();
+    CHECK(count_of_cmd(CMD_SET_STATE) == (uint32_t)NEXUS_NUM_JOINTS,
+          "disarm sent %u IDLE requests, expected all eight", count_of_cmd(CMD_SET_STATE));
+}
+
+/*
+ * A covered drive that never reaches closed loop - reports a position but
+ * cannot run - is dropped from the arm and told IDLE; the others carry on.
+ */
+static void test_dropping_a_drive_that_cannot_run(void)
+{
+    printf("a drive that cannot run is dropped from a partial arm\n");
+
+    fresh_board();
+    act_set_active_mask(0x03u);              /* L hip pitch, L hip roll */
+    act_request_arm();
+    drive_reports_state(0, 0u, (uint8_t)ODRV_AXIS_STATE_CLOSED_LOOP_CONTROL);
+
+    host_can_forget_sent();
+    CHECK(act_drop_not_closed_loop() == 1u, "dropping one of two left nothing");
+    CHECK(act_active_mask() == 0x01u, "the arm covers 0x%02X after the drop, expected 0x01",
+          act_active_mask());
+    CHECK(act_all_closed_loop() == 1u, "the drive that is left is running, yet not ready");
+    const host_can_frame_t *f = sent_to(1, CMD_SET_STATE);
+    CHECK(f && f->data[0] == (uint8_t)ODRV_AXIS_STATE_IDLE,
+          "the dropped drive was not told IDLE");
+
+    /* Nothing running at all: nothing left to arm. */
+    fresh_board();
+    act_set_active_mask(0x01u);
+    act_request_arm();
+    CHECK(act_drop_not_closed_loop() == 0u, "dropped the only joint and still says one is left");
+}
+
 static void test_a_blocked_wire_loses_commands_and_says_so(void)
 {
     printf("a wire that stops carrying anything\n");
@@ -1663,6 +1749,8 @@ int main(void)
     test_stopping_goes_limp_and_stays_limp();
     test_switching_on_clears_only_real_errors();
     test_it_keeps_asking_until_every_motor_confirms();
+    test_a_partial_arm_touches_only_its_joints();
+    test_dropping_a_drive_that_cannot_run();
     test_a_blocked_wire_loses_commands_and_says_so();
     test_a_refused_message_is_kept_not_thrown_away();
     test_replies_land_on_the_right_joint();

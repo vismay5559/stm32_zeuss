@@ -174,6 +174,15 @@ uint8_t safety_accept_command(const nexus_cmd_t *cmd,
 void safety_policy_mode(uint8_t on);
 uint8_t safety_is_policy_mode(void);
 
+/*
+ * Partial arm (2026-12-13): BACK TO STANDING with drives missing. Set by app.c
+ * before each command while the board is not armed. When set, drives that
+ * have not reached closed loop by SAFETY_ARM_TIMEOUT_CMDS are dropped from
+ * the arm (act_drop_not_closed_loop) instead of faulting it - unless none is
+ * left. 0 at safety_init().
+ */
+void safety_partial_arm(uint8_t on);
+
 /* The envelope in force: g_policy_joint_limit or g_joint_limit. */
 const joint_limit_t *safety_joint_limits(void);
 
