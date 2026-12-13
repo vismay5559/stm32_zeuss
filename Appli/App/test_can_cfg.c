@@ -250,9 +250,9 @@ extern FDCAN_HandleTypeDef hfdcan2;
  * power the drive down, or reflash (the ROBOT firmware idles every drive).
  */
 #define CANCFG_JOG           0   /* run 2026-12-14: R hip roll zero marked at +22 old, saved */
-#define JOG_BUS              1u       /* right leg */
-#define JOG_NODE             2u       /* hip roll  */
-#define JOG_JOINT            5        /* NEXUS_J_R_HIP_ROLL, for its gains */
+#define JOG_BUS              1u       /* right leg                                   */
+#define JOG_NODE             1u       /* hip PITCH since 12-14 (was 2, the hip roll) */
+#define JOG_JOINT            4        /* NEXUS_J_R_HIP_PITCH, for its gains          */
 #define JOG_TARGET_DEG       (+22.0f)  /* -10 was the wrong way; +15, +20, +22 (builder, 2026-12-14) */
 #define JOG_START_MIN_DEG    (-13.0f)  /* where it may start: around the old zero, */
 #define JOG_START_MAX_DEG    (+25.0f)  /* the -10 tried first, +15, +20, the target */
@@ -274,6 +274,14 @@ extern FDCAN_HandleTypeDef hfdcan2;
  * write: a closed loop whose position jumps 22 deg would chase the jump.
  */
 #define JOG_MARK_ZERO        1
+
+/*
+ * 1 = MARK ZERO WHERE IT STANDS on drive JOG_BUS/JOG_NODE, no jog, nothing
+ * armed: the same write and save as JOG_MARK_ZERO. 2026-12-14, the right hip
+ * pitch: the builder says it is at zero and it reads -24 deg on the board
+ * (+24 on the drive - its g_joint_dir is -1; zero is zero in both).
+ */
+#define CANCFG_MARK_ONLY     0   /* run 2026-12-14: R hip pitch, offset -0.756 -> +0.173624 */
 #define JOG_SETTLE_MS        3000u
 #define EP_PVM_APPROX_VALID  460u
 #define EP_PVM_APPROX_POS    461u
@@ -1212,8 +1220,8 @@ static void fix_knees(void)
 #endif
 
 
-#if CANCFG_DUMP && CANCFG_JOG
-static void jog_send_f32(FDCAN_HandleTypeDef *h, uint32_t cmd, float a, float b, uint32_t len)
+#if CANCFG_DUMP && (CANCFG_JOG || CANCFG_MARK_ONLY)
+__attribute__((unused)) static void jog_send_f32(FDCAN_HandleTypeDef *h, uint32_t cmd, float a, float b, uint32_t len)
 {
     uint8_t d[8] = {0};
     memcpy(&d[0], &a, 4);
@@ -1227,14 +1235,14 @@ static void jog_state(FDCAN_HandleTypeDef *h, uint32_t state)
     tx_classic(h, JOG_NODE, 0x007u, d, 4u);
 }
 
-static void jog_input_pos(FDCAN_HandleTypeDef *h, float turns)
+__attribute__((unused)) static void jog_input_pos(FDCAN_HandleTypeDef *h, float turns)
 {
     uint8_t d[8] = {0};             /* vel_ff and torque_ff zero */
     memcpy(&d[0], &turns, 4);
     tx_classic(h, JOG_NODE, 0x00Cu, d, 8u);
 }
 
-static void jog_abort(FDCAN_HandleTypeDef *h, const char *why)
+__attribute__((unused)) static void jog_abort(FDCAN_HandleTypeDef *h, const char *why)
 {
     jog_state(h, 1u);               /* IDLE */
     pump_for(50u);
@@ -1243,7 +1251,7 @@ static void jog_abort(FDCAN_HandleTypeDef *h, const char *why)
 }
 
 
-#if CANCFG_DUMP && CANCFG_JOG && JOG_MARK_ZERO
+#if JOG_MARK_ZERO || CANCFG_MARK_ONLY
 static float jog_read_f(FDCAN_HandleTypeDef *h, uint16_t ep)
 {
     uint32_t v = 0u; float f;
@@ -1385,6 +1393,40 @@ static void jog_mark_zero(FDCAN_HandleTypeDef *h)
 }
 #endif
 
+#if CANCFG_MARK_ONLY
+static void mark_only(void)
+{
+    FDCAN_HandleTypeDef *h = (JOG_BUS == 0u) ? &hfdcan1 : &hfdcan2;
+    uint32_t id = 0xFFFFFFFFu;
+
+    printf("\r\n=== MARK ZERO WHERE IT STANDS: %s (bus %u node %u). Nothing moves. ===\r\n",
+           s_joint[JOG_BUS][JOG_NODE - 1u], (unsigned)JOG_BUS, (unsigned)JOG_NODE);
+    if ((s_hb_seen[JOG_BUS] & (1u << JOG_NODE)) == 0u
+        || !sdo_read_u32(h, JOG_NODE, EP_NODE_ID, &id) || id != JOG_NODE)
+    {
+        printf("  not answering (node_id %lu) - nothing done\r\n", (unsigned long)id);
+        return;
+    }
+    uint32_t load = jog_read_u(h, EP_LOAD_ENCODER) & 0xFFu;
+    uint32_t st   = jog_read_u(h, EP_CURRENT_STATE) & 0xFFu;
+    if (load != 5u)
+    {
+        printf("  load_encoder %lu, not 5 (spi_encoder0): offset = -raw would not be this\r\n"
+               "  joint's zero - NOTHING WRITTEN\r\n", (unsigned long)load);
+        return;
+    }
+    if (st != 1u)
+    {
+        printf("  axis state %lu, not IDLE - NOTHING WRITTEN (this stage never moves a drive)\r\n",
+               (unsigned long)st);
+        return;
+    }
+    pump_for(50u);
+    jog_mark_zero(h);
+}
+#endif
+
+#if CANCFG_JOG
 static void jog(void)
 {
     FDCAN_HandleTypeDef *h = (JOG_BUS == 0u) ? &hfdcan1 : &hfdcan2;
@@ -1505,6 +1547,7 @@ static void jog(void)
         }
     }
 }
+#endif
 #endif
 
 void cancfg_run(void)
@@ -1701,6 +1744,9 @@ void cancfg_run(void)
 #endif
 #if CANCFG_JOG
     jog();
+#endif
+#if CANCFG_MARK_ONLY
+    mark_only();
 #endif
     for (;;) { HAL_Delay(1000); }
 #endif
