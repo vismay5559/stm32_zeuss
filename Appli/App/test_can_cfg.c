@@ -38,6 +38,7 @@
 
 #include "test_can_cfg.h"
 #include "main.h"
+#include "robot_config.h"   /* g_drive_gains, for the jog */
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -228,6 +229,57 @@ extern FDCAN_HandleTypeDef hfdcan2;
  * here - the board sends its own on every arm.
  */
 #define CANCFG_FIX_KNEES     0   /* run 2026-12-05 03:0x: both written, saved */
+
+/*
+ * 1 = JOG ONE DRIVE to an angle and HOLD it there - the one stage here that
+ * ARMS. Asked for 2026-12-14: the right hip roll's ODrive offset had been set
+ * at the wrong pose, so it reads zero where it is not; the builder wants it
+ * moved to -10 deg (its own frame - the board's too, dir +1, ratio 1) to
+ * check whether THAT is the true zero, before re-marking zero by hand.
+ *
+ * Nothing is saved. The ramp is a 3 s smoothstep (peak about 5 deg/s) on
+ * PASSTHROUGH, with the board's own gains for the joint (g_drive_gains, not
+ * saved), plus JOG_VEL_INT_GAIN. The target is absolute, so a board reset
+ * re-ramps to the same place. It refuses to start outside JOG_START_MIN/MAX,
+ * and unless its output encoder is live
+ * (a frozen raw reading, the 2026-12-05 fault, makes closed loop blind). The
+ * drive is sent IDLE and the stage stops commanding if the joint lags the
+ * command by more than JOG_ABORT_ERR_DEG or leaves closed loop.
+ *
+ * It then holds the target indefinitely, printing once a second. To let go:
+ * power the drive down, or reflash (the ROBOT firmware idles every drive).
+ */
+#define CANCFG_JOG           0   /* run 2026-12-14: R hip roll zero marked at +22 old, saved */
+#define JOG_BUS              1u       /* right leg */
+#define JOG_NODE             2u       /* hip roll  */
+#define JOG_JOINT            5        /* NEXUS_J_R_HIP_ROLL, for its gains */
+#define JOG_TARGET_DEG       (+22.0f)  /* -10 was the wrong way; +15, +20, +22 (builder, 2026-12-14) */
+#define JOG_START_MIN_DEG    (-13.0f)  /* where it may start: around the old zero, */
+#define JOG_START_MAX_DEG    (+25.0f)  /* the -10 tried first, +15, +20, the target */
+#define JOG_RAMP_MS          6000u
+/* A small integrator for this move only: P alone stopped 1.5 deg short of -10
+   (0.06 Nm motor-side against friction and the leg). Not saved. */
+#define JOG_VEL_INT_GAIN     2.0f
+
+/*
+ * 1 = once the jog has held its target for JOG_SETTLE_MS, MARK THAT POSE AS
+ * ZERO on the drive and save (builder, 2026-12-14: +22 deg in the old frame
+ * is the true zero). By the builder's recipe: spi_encoder0.raw averaged while
+ * the joint is still held, pos_vel_mapper.config.offset = -raw (position = raw
+ * + offset, as the left hip roll's zero of 2026-12-05 showed), offset_valid,
+ * approx_init_pos = 0 with its valid flag (the boot pose picks the turn), and
+ * controller.config.absolute_setpoints - then save_configuration. The
+ * convention is CHECKED first: raw + the old offset must give the position
+ * the drive reports now, or nothing is written. The axis goes IDLE before the
+ * write: a closed loop whose position jumps 22 deg would chase the jump.
+ */
+#define JOG_MARK_ZERO        1
+#define JOG_SETTLE_MS        3000u
+#define EP_PVM_APPROX_VALID  460u
+#define EP_PVM_APPROX_POS    461u
+#define EP_ABS_SETPOINTS     402u
+#define EP_PVM_POS_ABS       451u
+#define JOG_ABORT_ERR_DEG    4.0f
 #define KN_NODE              3u
 #define EP_DISARM_REASON     227u
 #define EP_ACTIVE_ERRORS     226u
@@ -323,6 +375,9 @@ static volatile uint8_t  s_ver[8];
 static volatile uint32_t s_hb_seen[2];
 static volatile uint32_t s_count[2][8][3];   /* [bus][node][0=hb 1=enc 2=torque] */
 static volatile float    s_pos[2][8];        /* last Get_Encoder_Estimates position, turns */
+static volatile uint8_t  s_axis_state[2][8]; /* from the heartbeat */
+static volatile uint32_t s_axis_err[2][8];
+static volatile float    s_tq_est[2][8];     /* Get_Torques torque_estimate */
 
 static void start_bus(FDCAN_HandleTypeDef *h)
 {
@@ -388,7 +443,13 @@ void cancfg_on_rx(void *hfdcan)
         if (cmd == CANCFG_HEARTBEAT)
         {
             s_hb_seen[bus] |= 1u << n;
-            if (n < 8u) { s_count[bus][n][0]++; }
+            if (n < 8u)
+            {
+                s_count[bus][n][0]++;
+                s_axis_err[bus][n] = (uint32_t)d[0] | ((uint32_t)d[1] << 8)
+                                   | ((uint32_t)d[2] << 16) | ((uint32_t)d[3] << 24);
+                s_axis_state[bus][n] = d[4];
+            }
         }
         else if (cmd == 0x009u && n < 8u)
         {
@@ -397,7 +458,13 @@ void cancfg_on_rx(void *hfdcan)
             s_pos[bus][n] = pos;
             s_count[bus][n][1]++;
         }
-        else if (cmd == 0x01Cu && n < 8u) { s_count[bus][n][2]++; }
+        else if (cmd == 0x01Cu && n < 8u)
+        {
+            float t;
+            memcpy(&t, &d[4], sizeof(t));
+            s_tq_est[bus][n] = t;
+            s_count[bus][n][2]++;
+        }
         else if (cmd == CANCFG_TX_SDO)
         {
             s_sdo_ep  = (uint16_t)((uint16_t)d[1] | ((uint16_t)d[2] << 8));
@@ -1144,6 +1211,302 @@ static void fix_knees(void)
 }
 #endif
 
+
+#if CANCFG_DUMP && CANCFG_JOG
+static void jog_send_f32(FDCAN_HandleTypeDef *h, uint32_t cmd, float a, float b, uint32_t len)
+{
+    uint8_t d[8] = {0};
+    memcpy(&d[0], &a, 4);
+    memcpy(&d[4], &b, 4);
+    tx_classic(h, JOG_NODE, cmd, d, len);
+}
+
+static void jog_state(FDCAN_HandleTypeDef *h, uint32_t state)
+{
+    uint8_t d[4] = { (uint8_t)state, 0, 0, 0 };
+    tx_classic(h, JOG_NODE, 0x007u, d, 4u);
+}
+
+static void jog_input_pos(FDCAN_HandleTypeDef *h, float turns)
+{
+    uint8_t d[8] = {0};             /* vel_ff and torque_ff zero */
+    memcpy(&d[0], &turns, 4);
+    tx_classic(h, JOG_NODE, 0x00Cu, d, 8u);
+}
+
+static void jog_abort(FDCAN_HandleTypeDef *h, const char *why)
+{
+    jog_state(h, 1u);               /* IDLE */
+    pump_for(50u);
+    jog_state(h, 1u);
+    printf("\r\n  *** JOG ABORTED: %s. Drive sent IDLE - it is limp now. ***\r\n", why);
+}
+
+
+#if CANCFG_DUMP && CANCFG_JOG && JOG_MARK_ZERO
+static float jog_read_f(FDCAN_HandleTypeDef *h, uint16_t ep)
+{
+    uint32_t v = 0u; float f;
+    if (!sdo_read_u32(h, JOG_NODE, ep, &v)) { return NAN; }
+    memcpy(&f, &v, sizeof(f));
+    return f;
+}
+
+static uint32_t jog_read_u(FDCAN_HandleTypeDef *h, uint16_t ep)
+{
+    uint32_t v = 0xFFFFFFFFu;
+    (void)sdo_read_u32(h, JOG_NODE, ep, &v);
+    return v;
+}
+
+static float wrap_half(float t)    /* into [-0.5, 0.5) turns */
+{
+    t -= floorf(t + 0.5f);
+    return t;
+}
+
+static void jog_print_cfg(FDCAN_HandleTypeDef *h, const char *when)
+{
+    printf("  [%s] pos_estimate %+.3f deg, pos_abs %+.3f deg, raw %.6f, offset %+.6f valid %lu, "
+           "approx_init_pos %+.4f valid %lu, absolute_setpoints %lu, axis state %lu\r\n",
+           when, (double)(jog_read_f(h, EP_POS_ESTIMATE) * 360.0f),
+           (double)(jog_read_f(h, EP_PVM_POS_ABS) * 360.0f), (double)jog_read_f(h, EP_SPI0_RAW),
+           (double)jog_read_f(h, EP_PVM_OFFSET), (unsigned long)(jog_read_u(h, EP_PVM_OFFSET_VALID) & 0xFFu),
+           (double)jog_read_f(h, EP_PVM_APPROX_POS), (unsigned long)(jog_read_u(h, EP_PVM_APPROX_VALID) & 0xFFu),
+           (unsigned long)(jog_read_u(h, EP_ABS_SETPOINTS) & 0xFFu),
+           (unsigned long)(jog_read_u(h, EP_CURRENT_STATE) & 0xFFu));
+}
+
+static void jog_mark_zero(FDCAN_HandleTypeDef *h)
+{
+    printf("\r\n=== MARK ZERO here: offset = -raw, everything valid, save ===\r\n");
+    jog_print_cfg(h, "before");
+
+    /* Raw, averaged while still held - unwrapped around the first read. */
+    float r0 = jog_read_f(h, EP_SPI0_RAW), sum = 0.0f, lo = 0.0f, hi = 0.0f;
+    uint32_t got = 0u;
+    for (int i = 0; i < 50; i++)
+    {
+        float r = jog_read_f(h, EP_SPI0_RAW);
+        if (r != r) { continue; }
+        float d = wrap_half(r - r0);
+        sum += d; lo = (d < lo) ? d : lo; hi = (d > hi) ? d : hi; got++;
+        HAL_Delay(4);
+    }
+    float raw = r0 + ((got > 0u) ? sum / (float)got : 0.0f);
+    raw -= floorf(raw);
+    float old_off = jog_read_f(h, EP_PVM_OFFSET);
+    float pos_now = s_pos[JOG_BUS][JOG_NODE];
+    float predict = wrap_half(raw + old_off);
+    printf("  raw %.6f (%lu reads, spread %.3f deg), old offset %+.6f -> predicts %+.3f deg, drive says %+.3f deg\r\n",
+           (double)raw, (unsigned long)got, (double)((hi - lo) * 360.0f), (double)old_off,
+           (double)(predict * 360.0f), (double)(pos_now * 360.0f));
+
+    if (got < 40u || (hi - lo) * 360.0f > 0.5f)
+    {
+        printf("  *** raw unreliable - NOTHING WRITTEN (still holding) ***\r\n");
+        return;
+    }
+    if (!(old_off == old_off) || fabsf(wrap_half(predict - pos_now)) * 360.0f > 1.0f)
+    {
+        printf("  *** raw + offset does not give the drive's position: the convention is not\r\n"
+               "      what this assumes - NOTHING WRITTEN (still holding) ***\r\n");
+        return;
+    }
+
+    float new_off = wrap_half(-raw);
+    printf("  new offset %+.6f (raw + offset = %+.4f deg here)\r\n",
+           (double)new_off, (double)(wrap_half(raw + new_off) * 360.0f));
+
+    /* IDLE before the frame moves under the closed loop. */
+    jog_state(h, 1u);
+    uint32_t t0 = HAL_GetTick();
+    while ((jog_read_u(h, EP_CURRENT_STATE) & 0xFFu) != 1u)
+    {
+        if (HAL_GetTick() - t0 > 2000u)
+        {
+            printf("  *** axis did not go IDLE - NOTHING WRITTEN ***\r\n");
+            return;
+        }
+        jog_state(h, 1u);
+        pump_for(50u);
+    }
+    printf("  axis IDLE (limp)\r\n");
+
+    uint32_t u;
+    memcpy(&u, &new_off, sizeof(u));
+    (void)sdo_write_u32(h, JOG_NODE, EP_PVM_OFFSET, u);
+    (void)sdo_write_u32(h, JOG_NODE, EP_PVM_OFFSET_VALID, 1u);
+    float zero = 0.0f;
+    memcpy(&u, &zero, sizeof(u));
+    (void)sdo_write_u32(h, JOG_NODE, EP_PVM_APPROX_POS, u);
+    (void)sdo_write_u32(h, JOG_NODE, EP_PVM_APPROX_VALID, 1u);
+    (void)sdo_write_u32(h, JOG_NODE, EP_ABS_SETPOINTS, 1u);
+    pump_for(100u);
+    jog_print_cfg(h, "written");
+
+    float back = jog_read_f(h, EP_PVM_OFFSET);
+    if (!(back == back) || fabsf(back - new_off) > 1e-5f
+        || (jog_read_u(h, EP_PVM_OFFSET_VALID) & 0xFFu) != 1u
+        || (jog_read_u(h, EP_PVM_APPROX_VALID) & 0xFFu) != 1u
+        || (jog_read_u(h, EP_ABS_SETPOINTS) & 0xFFu) != 1u)
+    {
+        printf("  *** a value did not read back - NOT SAVED ***\r\n");
+        return;
+    }
+
+    /* save_configuration: function call, reboots the drive. */
+    uint8_t d[8] = { 0 };
+    d[0] = SDO_OP_WRITE;
+    d[1] = (uint8_t)(EP_SAVE_CONFIG & 0xFFu);
+    d[2] = (uint8_t)(EP_SAVE_CONFIG >> 8);
+    tx_classic(h, JOG_NODE, CANCFG_RX_SDO, d, 8u);
+    printf("  saving");
+    pump_for(300u);
+    s_hb_seen[JOG_BUS] &= ~(1u << JOG_NODE);
+    uint32_t waited = 0u;
+    while ((s_hb_seen[JOG_BUS] & (1u << JOG_NODE)) == 0u && waited < 30000u)
+    {
+        pump_for(100u);
+        waited += 100u;
+    }
+    if ((s_hb_seen[JOG_BUS] & (1u << JOG_NODE)) == 0u)
+    {
+        printf(" - no heartbeat after %lu ms\r\n", (unsigned long)waited);
+        return;
+    }
+    printf(" - back after %lu ms\r\n", (unsigned long)waited);
+    pump_for(1000u);
+    jog_print_cfg(h, "after reboot, from flash");
+    float p = jog_read_f(h, EP_POS_ESTIMATE) * 360.0f;
+    printf("  %s\r\n", (p == p && fabsf(p) < 2.0f)
+           ? "ZERO SAVED - reads within 2 deg of zero after the reboot (it is limp: any sag shows here)"
+           : "*** NOT NEAR ZERO AFTER THE REBOOT - check before arming ***");
+}
+#endif
+
+static void jog(void)
+{
+    FDCAN_HandleTypeDef *h = (JOG_BUS == 0u) ? &hfdcan1 : &hfdcan2;
+    const float target = JOG_TARGET_DEG / 360.0f;   /* turns, drive frame = board frame */
+    uint32_t id = 0xFFFFFFFFu, load = 0u, raw0u = 0u;
+
+    printf("\r\n=== JOG %s (bus %u node %u) to %+.1f deg and HOLD. THIS ARMS THE DRIVE. ===\r\n",
+           s_joint[JOG_BUS][JOG_NODE - 1u], (unsigned)JOG_BUS, (unsigned)JOG_NODE,
+           (double)JOG_TARGET_DEG);
+
+    if ((s_hb_seen[JOG_BUS] & (1u << JOG_NODE)) == 0u
+        || !sdo_read_u32(h, JOG_NODE, EP_NODE_ID, &id) || id != JOG_NODE)
+    {
+        printf("  not answering (node_id %lu) - nothing done\r\n", (unsigned long)id);
+        return;
+    }
+    (void)sdo_read_u32(h, JOG_NODE, EP_LOAD_ENCODER, &load);
+
+    /* A live encoder jitters; a frozen one returns the same bits every time. */
+    uint32_t same = 0u, got = 0u;
+    (void)sdo_read_u32(h, JOG_NODE, EP_SPI0_RAW, &raw0u);
+    for (int i = 0; i < 20; i++)
+    {
+        uint32_t v = 0u;
+        if (!sdo_read_u32(h, JOG_NODE, EP_SPI0_RAW, &v)) { continue; }
+        got++;
+        same += (v == raw0u) ? 1u : 0u;
+        HAL_Delay(5);
+    }
+    pump_for(50u);
+    float p0  = s_pos[JOG_BUS][JOG_NODE];
+    float p0d = p0 * 360.0f;
+    printf("  load_encoder %lu, spi raw %lu reads, %lu identical; now %+.2f deg, axis state %u, error 0x%08lX\r\n",
+           (unsigned long)load, (unsigned long)got, (unsigned long)same, (double)p0d,
+           (unsigned)s_axis_state[JOG_BUS][JOG_NODE], (unsigned long)s_axis_err[JOG_BUS][JOG_NODE]);
+
+    if (got == 0u || same == got)
+    {
+        printf("  output encoder not live (frozen or no reply) - REFUSED, closed loop would be blind\r\n");
+        return;
+    }
+    if (!(p0 == p0) || (p0d < JOG_START_MIN_DEG) || (p0d > JOG_START_MAX_DEG))
+    {
+        printf("  starts at %+.2f deg: outside %+.0f..%+.0f - REFUSED\r\n",
+               (double)p0d, (double)JOG_START_MIN_DEG, (double)JOG_START_MAX_DEG);
+        return;
+    }
+
+    /* Position control on PASSTHROUGH, the board's gains, the target where it
+       is NOW - then closed loop, so entering it moves nothing. */
+    uint8_t cm[8] = { 3u, 0, 0, 0, 1u, 0, 0, 0 };   /* POSITION_CONTROL, PASSTHROUGH */
+    tx_classic(h, JOG_NODE, 0x00Bu, cm, 8u);
+    jog_send_f32(h, 0x01Au, g_drive_gains[JOG_JOINT].pos_gain, 0.0f, 4u);
+    jog_send_f32(h, 0x01Bu, g_drive_gains[JOG_JOINT].vel_gain, JOG_VEL_INT_GAIN, 8u);
+    jog_input_pos(h, p0);
+    {
+        uint8_t ce[1] = { 0u };                       /* Clear_Errors, no identify */
+        tx_classic(h, JOG_NODE, 0x018u, ce, 1u);
+    }
+    pump_for(20u);
+    jog_state(h, 8u);                                 /* CLOSED_LOOP_CONTROL */
+
+    uint32_t t0 = HAL_GetTick();
+    while (s_axis_state[JOG_BUS][JOG_NODE] != 8u)
+    {
+        if (HAL_GetTick() - t0 > 1500u)
+        {
+            printf("  axis state %u, error 0x%08lX\r\n", (unsigned)s_axis_state[JOG_BUS][JOG_NODE],
+                   (unsigned long)s_axis_err[JOG_BUS][JOG_NODE]);
+            jog_abort(h, "did not reach closed loop in 1.5 s");
+            return;
+        }
+        jog_input_pos(h, p0);
+        pump_for(10u);
+    }
+    printf("  closed loop at %+.2f deg; ramping to %+.1f over %.0f s\r\n",
+           (double)(s_pos[JOG_BUS][JOG_NODE] * 360.0f), (double)JOG_TARGET_DEG,
+           (double)((float)JOG_RAMP_MS / 1000.0f));
+
+    /* Ramp, then hold - checking tracking and state every 2 ms. */
+    uint32_t start = HAL_GetTick(), last_print = start;
+    for (;;)
+    {
+        uint32_t el = HAL_GetTick() - start;
+#if JOG_MARK_ZERO
+        if (el >= JOG_RAMP_MS + JOG_SETTLE_MS)
+        {
+            jog_mark_zero(h);
+            return;
+        }
+#endif
+        float x   = (el >= JOG_RAMP_MS) ? 1.0f : (float)el / (float)JOG_RAMP_MS;
+        float cmd = p0 + (target - p0) * (x * x * (3.0f - 2.0f * x));
+        jog_input_pos(h, cmd);
+        pump_for(2u);
+
+        float pos = s_pos[JOG_BUS][JOG_NODE];
+        float err = (pos - cmd) * 360.0f;
+        if (!(err == err) || fabsf(err) > JOG_ABORT_ERR_DEG)
+        {
+            printf("  at %+.2f deg, commanded %+.2f\r\n", (double)(pos * 360.0f), (double)(cmd * 360.0f));
+            jog_abort(h, "joint lagging the command by more than 4 deg");
+            return;
+        }
+        if (s_axis_state[JOG_BUS][JOG_NODE] != 8u)
+        {
+            printf("  axis state %u, error 0x%08lX\r\n", (unsigned)s_axis_state[JOG_BUS][JOG_NODE],
+                   (unsigned long)s_axis_err[JOG_BUS][JOG_NODE]);
+            jog_abort(h, "drive left closed loop");
+            return;
+        }
+        if (HAL_GetTick() - last_print >= 1000u)
+        {
+            last_print = HAL_GetTick();
+            printf("  %s  %+7.2f deg  (commanded %+7.2f, error %+5.2f)  torque est %+6.3f Nm\r\n",
+                   (x < 1.0f) ? "RAMP" : "HOLD", (double)(pos * 360.0f), (double)(cmd * 360.0f),
+                   (double)err, (double)s_tq_est[JOG_BUS][JOG_NODE]);
+        }
+    }
+}
+#endif
+
 void cancfg_run(void)
 {
     /* Listen first: only talk to drives that are actually there. */
@@ -1335,6 +1698,9 @@ void cancfg_run(void)
 #endif
 #if CANCFG_FIX_KNEES
     fix_knees();
+#endif
+#if CANCFG_JOG
+    jog();
 #endif
     for (;;) { HAL_Delay(1000); }
 #endif
