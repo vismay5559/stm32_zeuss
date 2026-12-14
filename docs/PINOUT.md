@@ -52,12 +52,18 @@ reported as another one, a CS wire is on the wrong pin — `s_cs[]` in
 
 ### On the AS5047P-TS_EK_AB adapter board
 
-| Adapter pin | What it is |
-|---|---|
-| P1-1 `5V` | supply **input** |
-| **P1-2 `3V3`** | **3.3 V LDO OUTPUT — leave unconnected in 5 V mode** |
-| P1-4 `CSn`, P1-5 `CLK`, P1-6 `MOSI`, P1-7 `MISO` | SPI |
-| P1-8 `GND` | ground |
+**All four run at 3.3 V since 2026-12-14**, powered from the Nucleo's **3V3**
+(CN8 pin 7, or CN11 pin 16). They used to run at 5 V. Each AS5047P draws
+about 12 mA, so the four together are about 50 mA of the U16 regulator's 1.3 A.
+The rest of this section explains what 3.3 V mode means on the adapter, and
+why the board must be *set* for it, not just fed it.
+
+| Adapter pin | 5 V mode (factory default) | **3.3 V mode (fitted now)** |
+|---|---|---|
+| P1-1 `5V` | supply **input** | tied to the 3.3 V supply (VDD = VDD3V3) |
+| P1-2 `3V3` | the internal LDO's **output** — leave unconnected | tied to the 3.3 V supply: the LDO is bypassed |
+| P1-4 `CSn`, P1-5 `CLK`, P1-6 `MOSI`, P1-7 `MISO` | SPI | SPI |
+| P1-8 `GND` | ground | ground |
 
 **P1-2 is an output, not a rail.** The silkscreen says "3V3" and looks like a
 supply input; it is the internal regulator's output, decoupled on-board by C2.
@@ -65,12 +71,27 @@ Wiring 5 V to it back-feeds the regulator and lifts the digital I/O to 5 V,
 which PB4 is not guaranteed to survive.
 
 Supply selection, from the adapter board manual: **5 V operation is R1
-populated, R2 removed — the factory default.** 3.3 V operation is the reverse.
-JP1 selects the same thing.
+populated, R2 removed — the factory default.** 3.3 V operation is the reverse:
+**R2 populated, R1 removed** (JP1 selects the same thing), which joins VDD to
+VDD3V3 so the chip runs straight from the 3.3 V supply.
 
-The digital I/O runs from that internal 3.3 V rail, so MISO swings 0–3.3 V in
-either mode. Before connecting MISO to PB4 on a newly built harness, measure:
-P1-2 to GND should read **~3.3 V**, and MISO idle should never exceed it.
+- **An adapter set for 3.3 V must never see 5 V.** With the regulator bypassed,
+  5 V goes straight onto the chip and its I/O, and MISO then drives 5 V into
+  PB4. Check that the setting matches the rail it's wired to before powering a
+  replacement adapter.
+- **An adapter still set for 5 V and fed 3.3 V** runs its LDO with almost no
+  headroom. The chip may brown out, or read with a marginal supply. Same check.
+
+MISO swings 0–3.3 V either way. Before connecting MISO to PB4 on a newly built
+harness, measure: P1-2 to GND should read **~3.3 V**, and MISO idle should
+never exceed it.
+
+Magnet strength, as the sensor check reported it on 2026-12-14 at 3.3 V
+(AGC: 0 = strong field, 255 = the chip's maximum gain, i.e. a weak field):
+both **hips 255**, both **knees ~125**. The hips have no margin left. The right
+hip read MAGL with garbage angles on 12-13, and was fine on 12-14 without
+anything being changed. If a hip goes to 0% valid again, check its magnet gap
+and centring (below) before the wiring.
 
 ### Magnet mounting — check this before blaming the firmware
 
@@ -105,16 +126,40 @@ springs.
 | **PD6** | `USART2_RX` | CN9 pin 4 (**D52**) | — | **SDA** — the sensor's TX |
 | 3V3 | — | CN8 pin 7 | — | Vin |
 | GND | — | CN8 pin 11 | — | GND |
+| **PE3** | `IMU_RST` (open-drain, active low) | — | CN11 pin **47** | **RST** — *planned, not yet wired; see below* |
 
 3 Mbaud, PCLK1 at 150 MHz, 0% baud error. Crossed as always: our TX to its RX.
 
 **The breakout labels are misleading on purpose.** In UART mode the pin marked
 `SCL` is the sensor's receive and `SDA` is its transmit — they are not I²C here.
 
-**Mode straps: `PS1` → 3V3, `PS0` left alone.** That selects UART-SHTP. No reset
-pin is needed in this mode. The straps are sampled at the **sensor's** reset, so
-after changing them you must fully power-cycle — `-rst` and the black button
-restart the STM32 but do not drop the BNO085's 3.3 V.
+**Mode straps: `PS1` → 3V3, `PS0` left alone.** That selects UART-SHTP. The
+straps are sampled at the **sensor's** reset, so after changing them you must
+fully power-cycle — `-rst` and the black button restart the STM32 but do not
+drop the BNO085's 3.3 V.
+
+### The reset line — PE3, CN11 pin 47 (planned 2026-12-14)
+
+UART mode *runs* without a reset line, but it doesn't *start* reliably without
+one. After a full power-up the sensor sometimes sends **nothing at all**.
+Measured 2026-12-14 over SWD, the board running: 0 bytes received, the receiver
+armed and healthy, the firmware's recovery firing every ~0.8 s. Each recovery
+is a reset *command* sent over the UART, and a sensor that isn't listening on
+the UART never gets it. A flash or the black button didn't clear it either
+(the sensor keeps its power through those). A full power cycle sometimes did.
+Pulling RST low clears it every time.
+
+- **Wire:** the breakout's **RST** pin to **PE3, CN11 pin 47**. Nothing else:
+  GND is already shared. PE3 was the left heel switch's input and has been
+  unconnected since the feet went to one switch each (protocol v9). It sits
+  next to PE2 (CN11 pin 46), the left foot switch.
+- **Firmware:** `IMU_USE_RST_PIN` in `Appli/App/imu_bno085.c` is **still 0**.
+  Set it to 1 with `IMU_RST_PORT` GPIOE / `IMU_RST_PIN` GPIO_PIN_3, as an
+  **open-drain** output with pull-up: the STM32 only ever pulls RST low and
+  never drives it high against the breakout's own pull-up. The existing code
+  then holds it low for 10 ms at every start-up and every recovery.
+- **Not PA8.** The firmware comment that once suggested it predates finding
+  out what PA8 carries on this board (below).
 
 ### Not PA9/PA10
 
@@ -203,7 +248,7 @@ Each end of the bus needs **120 Ω** termination, and only the two ends.
 |---|---|---|---|
 | **PE2** | `L_TOE` | CN11 pin 46 | the **left** foot's switch |
 | **PE4** | `R_TOE` | CN11 pin 48 | the **right** foot's switch |
-| PE3 | `L_HEEL` | CN11 pin 47 | **unconnected** |
+| PE3 | `L_HEEL` | CN11 pin 47 | the **IMU's RST** (planned, see the IMU section) — no longer a foot input |
 | PE5 | `R_HEEL` | CN11 pin 50 | **unconnected** |
 
 One switch per foot now, at the centre of the sole. The pin names are CubeMX's
@@ -229,7 +274,8 @@ switch has no polarity, so either wire can go to either point.
 - **A three-terminal microswitch (COM / NO / NC):** use **COM and NO**, so the
   circuit closes when the foot is loaded. NC inverts it: the robot would think
   the foot is down whenever it is in the air.
-- Leave PE3 and PE5 (CN11 pins 47 and 50) unconnected.
+- Leave PE5 (CN11 pin 50) unconnected. PE3 (CN11 pin 47) is reserved for the
+  IMU's reset line.
 
 ### Long wires down the leg
 
