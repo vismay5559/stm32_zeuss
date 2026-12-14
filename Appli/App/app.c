@@ -1239,7 +1239,9 @@ void app_run(void)
          * it transmits to the sensor and discards the parser state, and the
          * estimator is mid-stride on that data.
          */
-        if ((health_faults() & HEALTH_IMU) && (safety_state() != SAFETY_ARMED))
+        /* RAW faults: a build that does not watch the IMU still has to
+           recover it (health_raw_faults, 2026-12-14). */
+        if ((health_raw_faults() & HEALTH_IMU) && (safety_state() != SAFETY_ARMED))
         {
             if (imu_recover_step())
             {

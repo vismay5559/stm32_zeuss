@@ -297,6 +297,12 @@ static void test_only_watched_subsystems_are_reported(void)
           "unwatched subsystems were still reported: 0x%lx",
           (unsigned long)health_faults());
 
+    /* ...but the board itself still sees them: the IMU recovery keys on the
+       raw faults. Hidden there too, the ROBOT build (IMU unwatched) never
+       recovered a wedged IMU - 2026-12-14. */
+    CHECK((health_raw_faults() & (HEALTH_CAN1 | HEALTH_CAN2)) != 0u,
+          "raw faults hid the quiet buses: 0x%lx", (unsigned long)health_raw_faults());
+
     /* Widening again must reveal what was there all along. */
     health_set_expected(HEALTH_EXPECTED_ROBOT);
     CHECK((health_faults() & (HEALTH_CAN1 | HEALTH_CAN2)) != 0u,

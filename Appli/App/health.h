@@ -149,6 +149,15 @@ void     health_clear_latched(void);
  */
 uint32_t health_faults(void);
 
+/*
+ * Every fault found, watched or not - health_faults() without the
+ * health_expected() mask. For the board's own housekeeping only: 2026-12-14,
+ * the ROBOT build does not watch the IMU, so the IMU recovery in app.c -
+ * keyed on health_faults() - never ran, and a wedged BNO085 stayed silent
+ * (accel and gyro 0) until someone reset the board.
+ */
+uint32_t health_raw_faults(void);
+
 /* 0 = no fault, otherwise 1..HEALTH_COUNT = blink count of the first fault. */
 /*
  * How many times to blink the fault light, so a problem can be read off the

@@ -221,6 +221,11 @@ uint32_t health_faults(void)
     return s_faults & s_expected;
 }
 
+uint32_t health_raw_faults(void)
+{
+    return s_faults;
+}
+
 uint8_t health_blink_code(void)
 {
     uint32_t f = health_faults();
