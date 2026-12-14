@@ -325,7 +325,7 @@ extern FDCAN_HandleTypeDef hfdcan2;
  * power-cycled: each phase checks before it writes. The board then reads it
  * through g_joint_enc_ratio 26 (robot_config.c).
  */
-#define CANCFG_RHR_SWITCH    0   /* run 2026-12-14: onboard encoder, offset -0.310328, verified from flash */
+#define CANCFG_RHR_SWITCH    0   /* run 2026-12-14 evening: re-zeroed at +13.02 of the morning zero, offset -0.250581, verified from flash */
 /*
  * 1 = TELL the right hip roll drive where it really is, for this power-up
  * only (nothing saved). 2026-12-14: it was left at -7.249 deg (the Pi's joint
