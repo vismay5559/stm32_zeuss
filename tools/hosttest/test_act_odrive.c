@@ -1629,9 +1629,15 @@ static void test_the_left_ankle_motor_encoder_is_scaled_both_ways(void)
     CHECK(g_joint_enc_ratio[NEXUS_J_R_ANKLE_PITCH] == 15.21f,
           "right ankle reads its commutation encoder too since 2026-11-22 (15.21), is %.2f",
           (double)g_joint_enc_ratio[NEXUS_J_R_ANKLE_PITCH]);
+    /* The right hip roll, since 2026-12-14: its load encoder died, so it reads
+       its motor through the 26:1 box like an ankle. */
+    CHECK(g_joint_enc_ratio[NEXUS_J_R_HIP_ROLL] == 26.0f,
+          "right hip roll reads its motor encoder since 2026-12-14 (26), is %.2f",
+          (double)g_joint_enc_ratio[NEXUS_J_R_HIP_ROLL]);
     for (int k = 0; k < NEXUS_NUM_JOINTS; k++)
     {
-        if ((k != NEXUS_J_L_ANKLE_PITCH) && (k != NEXUS_J_R_ANKLE_PITCH))
+        if ((k != NEXUS_J_L_ANKLE_PITCH) && (k != NEXUS_J_R_ANKLE_PITCH) &&
+            (k != NEXUS_J_R_HIP_ROLL))
         {
             CHECK(g_joint_enc_ratio[k] == 1.0f,
                   "joint %d is load-side and must read 1:1, is %.1f", k,

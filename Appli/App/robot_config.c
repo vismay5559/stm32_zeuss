@@ -107,7 +107,7 @@ const drive_gains_t g_drive_gains[NEXUS_NUM_JOINTS] = {
     /* L knee_pitch  */ { 12.5f,  1.60420f,   0.0f },  /* 150 / 12, N 47     */
     /* L ankle_pitch */ { 25.0f,  0.032591f,  0.0f },  /*  30 / 1.2, N^2 231.34 (15.21) */
     /* R hip_pitch   */ { 12.5f,  1.60420f,   0.0f },  /* 150 / 12, N 47     */
-    /* R hip_roll    */ { 15.0f,  0.96664f,   0.0f },  /*  60 / 4,  N 26     */
+    /* R hip_roll    */ { 15.0f,  0.037179f,  0.0f },  /*  60 / 4,  N^2 676 - MOTOR encoder since 12-14 */
     /* R knee_pitch  */ { 12.5f,  1.60420f,   0.0f },  /* 150 / 12, N 47     */
     /* R ankle_pitch */ { 25.0f,  0.032591f,  0.0f },  /*  30 / 1.2, N^2 231.34 (15.21) */
 };
@@ -196,7 +196,12 @@ const float g_joint_enc_ratio[NEXUS_NUM_JOINTS] = {
     /* L knee_pitch  */  1.0f,
     /* L ankle_pitch */ 15.21f,  /* commutation encoder; 15.21:1 since 2026-12-14 (was 15) */
     /* R hip_pitch   */  1.0f,
-    /* R hip_roll    */  1.0f,
+    /* R hip_roll    */ 26.0f,   /* onboard (motor) encoder since 2026-12-14: its load
+                                    encoder reads raw 0 (dead), and the builder will not
+                                    strip the robot for it. ODrive offset -0.310328,
+                                    approx_init_pos 0: it must power up within +/-6.9
+                                    deg (half a motor turn) of zero, or it reads 13.85
+                                    deg off - the link node checks its last angle. */
     /* R knee_pitch  */  1.0f,
     /* R ankle_pitch */ 15.21f,  /* commutation encoder (since 2026-11-22); 15.21:1 since 12-14 */
 };
@@ -482,7 +487,7 @@ const drive_gains_t g_policy_gains[NEXUS_NUM_JOINTS] = {
     /* L knee_pitch  */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
     /* L ankle_pitch */ { 30.0f,  0.0543190f,  0.0f },  /*  60 / 2,  N^2 231.34 */
     /* R hip_pitch   */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
-    /* R hip_roll    */ { 15.0f,  0.966644f,   0.0f },  /*  60 / 4,  N 26     */
+    /* R hip_roll    */ { 15.0f,  0.0371786f,  0.0f },  /*  60 / 4,  N^2 676 (motor encoder) */
     /* R knee_pitch  */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
     /* R ankle_pitch */ { 30.0f,  0.0543190f,  0.0f },  /*  60 / 2,  N^2 231.34 */
 };

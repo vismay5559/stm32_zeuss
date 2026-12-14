@@ -281,6 +281,39 @@ extern FDCAN_HandleTypeDef hfdcan2;
  * pitch: the builder says it is at zero and it reads -24 deg on the board
  * (+24 on the drive - its g_joint_dir is -1; zero is zero in both).
  */
+/*
+ * 1 = PRINT the encoder / velocity setup of the right hip roll (bus 1 node 2)
+ * and, for comparison, the right ankle (bus 1 node 4), which already runs on
+ * its commutation encoder. Read only. 2026-12-14: moving the right hip roll
+ * off its dead load encoder onto the motor's onboard encoder.
+ */
+#define CANCFG_RHR_READ      0
+
+/*
+ * 1 = SWITCH the right hip roll onto its motor's onboard encoder, and zero it
+ * where it stands. Asked for 2026-12-14: its load-side SPI encoder reads
+ * exactly 0 (not answering) and the builder will not strip the robot to fix
+ * it. Never moves the joint; refuses unless the axis is IDLE.
+ *
+ *   A (load_encoder still 5): load_encoder -> 13 (onboard, the commutation
+ *     encoder already), commutation_vel_scale 1/(7 x 26) -> 1/7 - position is
+ *     now MOTOR turns, and commutation velocity is electrical turns, 7 pole
+ *     pairs; 1 would read 7x the speed and damp 7x - use_commutation_vel kept
+ *     on, vel_limit x26 (it is in position units, so the same joint speed).
+ *     Save.
+ *   B (load_encoder 13): Set_Absolute_Position(0) here, config.offset = the
+ *     working offset, offset_valid, approx_init_pos 0 + valid (at power-up the
+ *     drive picks the motor turn nearest zero - so the joint must be within
+ *     half a motor turn, +/-6.9 deg, of zero then), absolute_setpoints, and
+ *     use_commutation_vel OFF with its scale back to 1 (the builder: velocity
+ *     from the same motor encoder, as the right ankle runs). Save.
+ *     Already reading zero with every flag set: nothing written.
+ *
+ * Safe to re-run after a drive that drops off the bus on its save is
+ * power-cycled: each phase checks before it writes. The board then reads it
+ * through g_joint_enc_ratio 26 (robot_config.c).
+ */
+#define CANCFG_RHR_SWITCH    0   /* run 2026-12-14: onboard encoder, offset -0.310328, verified from flash */
 #define CANCFG_MARK_ONLY     0   /* run 2026-12-14: R hip pitch, offset -0.756 -> +0.173624 */
 #define JOG_SETTLE_MS        3000u
 #define EP_PVM_APPROX_VALID  460u
@@ -1550,6 +1583,246 @@ static void jog(void)
 #endif
 #endif
 
+
+#if CANCFG_DUMP && CANCFG_RHR_READ
+static void rhr_print_node(uint8_t node)
+{
+    FDCAN_HandleTypeDef *h = &hfdcan2;
+    static const struct { uint16_t ep; const char *name; uint8_t is_f; } k[] = {
+        { 294u, "config.load_encoder", 0u },
+        { 295u, "config.commutation_encoder", 0u },
+        { 232u, "current_state", 0u },
+        { 227u, "disarm_reason", 0u },
+        { 234u, "pos_estimate", 1u },
+        { 235u, "vel_estimate", 1u },
+        { 391u, "controller.config.pos_gain", 1u },
+        { 392u, "controller.config.vel_gain", 1u },
+        { 402u, "controller.config.absolute_setpoints", 0u },
+        { 403u, "controller.config.use_commutation_vel", 0u },
+        { 404u, "controller.config.use_load_encoder_for_commutation_vel", 0u },
+        { 405u, "controller.config.commutation_vel_scale", 1u },
+        { 451u, "pos_vel_mapper.pos_abs", 1u },
+        { 453u, "pos_vel_mapper.working_offset", 1u },
+        { 455u, "pos_vel_mapper.config.circular", 0u },
+        { 457u, "pos_vel_mapper.config.scale", 1u },
+        { 458u, "pos_vel_mapper.config.offset_valid", 0u },
+        { 459u, "pos_vel_mapper.config.offset", 1u },
+        { 460u, "pos_vel_mapper.config.approx_init_pos_valid", 0u },
+        { 461u, "pos_vel_mapper.config.approx_init_pos", 1u },
+        { 473u, "commutation_mapper.pos_abs", 1u },
+        { 479u, "commutation_mapper.config.scale", 1u },
+        { 481u, "commutation_mapper.config.offset", 1u },
+        { 623u, "onboard_encoder0.status", 0u },
+        { 625u, "onboard_encoder0.raw", 1u },
+        { 665u, "spi_encoder0.raw", 1u },
+        { 664u, "spi_encoder0.status", 0u },
+    };
+    printf("\r\n  -- %s (bus 1 node %u) --\r\n", s_joint[1][node - 1u], (unsigned)node);
+    if ((s_hb_seen[1] & (1u << node)) == 0u) { printf("    not on the bus\r\n"); return; }
+    for (unsigned i = 0u; i < sizeof(k) / sizeof(k[0]); i++)
+    {
+        uint32_t v = 0u;
+        if (!sdo_read_u32(h, node, k[i].ep, &v)) { printf("    %-55s (no reply)\r\n", k[i].name); continue; }
+        if (k[i].is_f) { float f; memcpy(&f, &v, 4); printf("    %-55s %+.6f\r\n", k[i].name, (double)f); }
+        else           { printf("    %-55s %lu\r\n", k[i].name, (unsigned long)(v & 0xFFu)); }
+        HAL_Delay(2);
+    }
+}
+
+static void rhr_read(void)
+{
+    printf("\r\n=== RIGHT HIP ROLL encoder setup (read only), right ankle for comparison ===\r\n");
+    rhr_print_node(2u);
+    rhr_print_node(4u);
+    printf("\r\n=== read done ===\r\n");
+}
+#endif
+
+
+#if CANCFG_DUMP && CANCFG_RHR_SWITCH
+static float rs_f(uint8_t node, uint16_t ep)
+{
+    uint32_t v = 0u; float f;
+    if (!sdo_read_u32(&hfdcan2, node, ep, &v)) { return NAN; }
+    memcpy(&f, &v, 4); return f;
+}
+static uint32_t rs_u(uint8_t node, uint16_t ep)
+{
+    uint32_t v = 0xFFFFFFFFu;
+    if (!sdo_read_u32(&hfdcan2, node, ep, &v)) { return 0xFFFFFFFFu; }
+    return v & 0xFFu;
+}
+static void rs_wf(uint8_t node, uint16_t ep, float f)
+{
+    uint32_t u; memcpy(&u, &f, 4); (void)sdo_write_u32(&hfdcan2, node, ep, u); HAL_Delay(5);
+}
+static void rs_wu(uint8_t node, uint16_t ep, uint32_t u)
+{
+    (void)sdo_write_u32(&hfdcan2, node, ep, u); HAL_Delay(5);
+}
+static uint8_t rs_save(uint8_t node)
+{
+    uint8_t d[8] = { 0 };
+    d[0] = SDO_OP_WRITE;
+    d[1] = (uint8_t)(EP_SAVE_CONFIG & 0xFFu);
+    d[2] = (uint8_t)(EP_SAVE_CONFIG >> 8);
+    tx_classic(&hfdcan2, node, CANCFG_RX_SDO, d, 8u);
+    printf("  saving");
+    pump_for(300u);
+    s_hb_seen[1] &= ~(1u << node);
+    uint32_t waited = 0u;
+    while ((s_hb_seen[1] & (1u << node)) == 0u && waited < 20000u) { pump_for(100u); waited += 100u; }
+    if ((s_hb_seen[1] & (1u << node)) == 0u)
+    {
+        printf(" - NO HEARTBEAT after %lu ms. Power-cycle the drives, then reset the board:\r\n"
+               "  this stage picks up where it stopped.\r\n", (unsigned long)waited);
+        return 0u;
+    }
+    printf(" - back after %lu ms\r\n", (unsigned long)waited);
+    pump_for(1000u);
+    return 1u;
+}
+static void rs_show(uint8_t n, const char *when)
+{
+    printf("  [%s] load_enc %lu, pos %+.5f motor turns (%+.3f deg joint), comm_vel %lu scale %+.6f, "
+           "vel_limit %.3f, offset %+.6f valid %lu, approx %+.4f valid %lu, abs_setpoints %lu, state %lu\r\n",
+           when, (unsigned long)rs_u(n, 294u), (double)rs_f(n, 234u), (double)(rs_f(n, 234u) * 360.0f / 26.0f),
+           (unsigned long)rs_u(n, 403u), (double)rs_f(n, 405u), (double)rs_f(n, 396u),
+           (double)rs_f(n, 459u), (unsigned long)rs_u(n, 458u), (double)rs_f(n, 461u),
+           (unsigned long)rs_u(n, 460u), (unsigned long)rs_u(n, 402u), (unsigned long)rs_u(n, 232u));
+}
+
+static void rs_mapper(uint8_t n, const char *when)
+{
+    /* Is the onboard encoder absolute to the position mapper? If pos_rel at
+       boot follows onboard raw, the drive knows its angle within a motor turn
+       and approx_init_pos picks the turn; if pos_rel starts near 0, it counts
+       from wherever it powered up. */
+    printf("  [%s mapper] onboard raw %.6f, pos_rel %+.6f, working_offset %+.6f, pos_abs %+.6f, "
+           "commutation pos_abs %.6f\r\n", when, (double)rs_f(n, 625u), (double)rs_f(n, 450u),
+           (double)rs_f(n, 453u), (double)rs_f(n, 451u), (double)rs_f(n, 473u));
+}
+
+static void rhr_switch(void)
+{
+    const uint8_t n = 2u;
+    uint32_t id = 0xFFFFFFFFu;
+
+    printf("\r\n=== RIGHT HIP ROLL -> onboard (motor) encoder, zero where it stands. Nothing moves. ===\r\n");
+    if ((s_hb_seen[1] & (1u << n)) == 0u || !sdo_read_u32(&hfdcan2, n, EP_NODE_ID, &id) || id != n)
+    {
+        printf("  not answering (node_id %lu) - nothing done\r\n", (unsigned long)id);
+        return;
+    }
+    rs_show(n, "now");
+    rs_mapper(n, "now");
+    rs_mapper(4u, "R ankle, for comparison");
+    printf("  encoder_bandwidth %.1f (right ankle, already on its onboard encoder: %.1f)\r\n",
+           (double)rs_f(n, 296u), (double)rs_f(4u, 296u));
+    if (rs_u(n, 232u) != 1u) { printf("  axis not IDLE - NOTHING WRITTEN\r\n"); return; }
+    if (rs_u(n, 295u) != 13u || rs_u(n, 623u) != 0u)
+    {
+        printf("  commutation encoder %lu / onboard status %lu, expected 13 / 0 - NOTHING WRITTEN\r\n",
+               (unsigned long)rs_u(n, 295u), (unsigned long)rs_u(n, 623u));
+        return;
+    }
+
+    uint32_t load = rs_u(n, 294u);
+    if (load == 5u)
+    {
+        float vl = rs_f(n, 396u);
+        printf("\r\n  A: load_encoder 5 -> 13, commutation_vel_scale -> 1/7, use_commutation_vel on, "
+               "vel_limit %.3f -> %.3f\r\n", (double)vl, (double)(vl * 26.0f));
+        if (!(vl == vl) || vl <= 0.0f || vl > 50.0f)
+        {
+            printf("  vel_limit %.3f does not look like joint turns/s - NOTHING WRITTEN\r\n", (double)vl);
+            return;
+        }
+        rs_wu(n, 294u, 13u);
+        rs_wf(n, 405u, 1.0f / 7.0f);
+        rs_wu(n, 403u, 1u);
+        rs_wf(n, 396u, vl * 26.0f);
+        pump_for(100u);
+        rs_show(n, "A written");
+        if (rs_u(n, 294u) != 13u || fabsf(rs_f(n, 405u) - 1.0f / 7.0f) > 1e-6f
+            || fabsf(rs_f(n, 396u) - vl * 26.0f) > 1e-3f)
+        {
+            printf("  *** a value did not read back - NOT SAVED ***\r\n");
+            return;
+        }
+        if (!rs_save(n)) { return; }
+        rs_show(n, "A from flash");
+        load = rs_u(n, 294u);
+    }
+    if (load != 13u)
+    {
+        printf("  load_encoder %lu after phase A - stopping\r\n", (unsigned long)load);
+        return;
+    }
+
+    float pos = rs_f(n, 234u);
+    if (pos == pos && fabsf(pos) < 0.005f && rs_u(n, 458u) == 1u && rs_u(n, 460u) == 1u
+        && fabsf(rs_f(n, 461u)) < 1e-6f && rs_u(n, 402u) == 1u
+        && rs_u(n, 403u) == 0u && fabsf(rs_f(n, 405u) - 1.0f) < 1e-6f)
+    {
+        printf("\r\n  B: already zero with every flag set - nothing written\r\n");
+        rs_show(n, "done");
+        return;
+    }
+
+    /*
+     * offset = -raw, NOT Set_Absolute_Position. Measured 2026-12-14: at
+     * power-up this drive sets working_offset = config.offset + onboard raw,
+     * pos_rel starting at 0 - so position = raw + config.offset. The CAN
+     * Set_Absolute_Position instead sets working_offset against pos_rel (0 at
+     * boot), and copying THAT into config.offset saved -0.0002 where -0.3103
+     * was needed: the joint read +4.3 deg from flash at its true zero.
+     */
+    printf("\r\n  B: zero here - offset = -raw\r\n");
+    float r0 = rs_f(n, 625u), sum = 0.0f, lo = 0.0f, hi = 0.0f;
+    uint32_t got = 0u;
+    for (int i = 0; i < 50; i++)
+    {
+        float r = rs_f(n, 625u);
+        if (r != r) { continue; }
+        float dr = r - r0; dr -= floorf(dr + 0.5f);
+        sum += dr; lo = (dr < lo) ? dr : lo; hi = (dr > hi) ? dr : hi; got++;
+        HAL_Delay(4);
+    }
+    float raw = r0 + ((got > 0u) ? sum / (float)got : 0.0f);
+    raw -= floorf(raw);
+    float work = -raw; work -= floorf(work + 0.5f);       /* into [-0.5, 0.5) */
+    printf("  onboard raw %.6f (%lu reads, spread %.4f motor turns) -> offset %+.6f\r\n",
+           (double)raw, (unsigned long)got, (double)(hi - lo), (double)work);
+    if (got < 40u || (hi - lo) > 0.002f)
+    {
+        printf("  *** raw unreliable - NOTHING WRITTEN ***\r\n");
+        return;
+    }
+    rs_wf(n, 459u, work);
+    rs_wu(n, 458u, 1u);
+    rs_wf(n, 461u, 0.0f);
+    rs_wu(n, 460u, 1u);
+    rs_wu(n, 402u, 1u);
+    rs_wu(n, 403u, 0u);                 /* use_commutation_vel OFF */
+    rs_wf(n, 405u, 1.0f);               /* its scale back to 1      */
+    pump_for(100u);
+    rs_show(n, "B written");
+    if (fabsf(rs_f(n, 459u) - work) > 1e-6f || rs_u(n, 458u) != 1u || rs_u(n, 460u) != 1u
+        || rs_u(n, 403u) != 0u || fabsf(rs_f(n, 405u) - 1.0f) > 1e-6f)
+    {
+        printf("  *** a value did not read back - NOT SAVED ***\r\n");
+        return;
+    }
+    if (!rs_save(n)) { return; }
+    rs_show(n, "B from flash");
+    pos = rs_f(n, 234u);
+    printf("  %s\r\n", (pos == pos && fabsf(pos) < 0.01f)
+           ? "RIGHT HIP ROLL ON ITS MOTOR ENCODER, ZERO SAVED - reads zero from flash"
+           : "*** NOT ZERO AFTER THE REBOOT - check before arming ***");
+}
+#endif
+
 void cancfg_run(void)
 {
     /* Listen first: only talk to drives that are actually there. */
@@ -1748,6 +2021,13 @@ void cancfg_run(void)
 #if CANCFG_MARK_ONLY
     mark_only();
 #endif
+#if CANCFG_RHR_READ
+    rhr_read();
+#endif
+#if CANCFG_RHR_SWITCH
+    rhr_switch();
+#endif
+    printf("\r\n=== stages done ===\r\n");
     for (;;) { HAL_Delay(1000); }
 #endif
 
