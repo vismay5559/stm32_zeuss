@@ -485,15 +485,31 @@ const joint_limit_t g_policy_joint_limit[NEXUS_NUM_JOINTS] = {
  * Only the ankle differs from g_drive_gains: 60 / 2 against z1's 30 / 1.2.
  * Training raised it (zeus_pure_env.py: at 30 the ankles were barely stiffer
  * than gravity's pull, and the robot leaned 17 deg in 3 s at zero action).
+ *
+ * HIPS AND KNEES ARE NOT THE MANIFEST'S since 2026-12-14 (the builder's call).
+ * First policy START on the ground: the hold ramped the hip pitches toward
+ * -11.5 deg and they did not move at all - left stuck 5.1 deg short (just
+ * past the release check's 5), right 3.0, knees 1.3 and 4.2, the torso
+ * leaning back 7 deg. Without an integrator the push only grows with the
+ * error, and with these gearboxes' friction (efficiency measured ~0.3 left,
+ * ~0.55 right, 2026-11-30) 5 deg of error is not enough to move the robot's
+ * weight. So hip pitch and knee take the gains already tuned and run on this
+ * robot with the stored gait (~/.zeus/gains.yaml): vel_gain 1.84483 (KD 13.8,
+ * 1.15x trained; pos_gain unchanged, so KP 172) and an integrator of 9.22,
+ * which keeps pushing until the friction gives. Training had neither - the
+ * argument for it is that training also had no friction: the integrator
+ * makes the joint do what the policy asked, which is closer to what it
+ * learned on than a joint that stops short. Watch the first walks for
+ * overshoot; the manifest's values are in the comments to go back to.
  */
 const drive_gains_t g_policy_gains[NEXUS_NUM_JOINTS] = {
     /*                   pos_gain  vel_gain    vel_int     KP / KD out   */
-    /* L hip_pitch   */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
+    /* L hip_pitch   */ { 12.5f,  1.84483f,    9.22f },  /* on-robot; manifest 150 / 12 -> 1.60422, 0 */
     /* L hip_roll    */ { 15.0f,  0.966644f,   0.0f },  /*  60 / 4,  N 26     */
-    /* L knee_pitch  */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
+    /* L knee_pitch  */ { 12.5f,  1.84483f,    9.22f },  /* on-robot; manifest 150 / 12 -> 1.60422, 0 */
     /* L ankle_pitch */ { 30.0f,  0.0543190f,  0.0f },  /*  60 / 2,  N^2 231.34 */
-    /* R hip_pitch   */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
+    /* R hip_pitch   */ { 12.5f,  1.84483f,    9.22f },  /* on-robot; manifest 150 / 12 -> 1.60422, 0 */
     /* R hip_roll    */ { 15.0f,  0.0371786f,  0.0f },  /*  60 / 4,  N^2 676 (motor encoder) */
-    /* R knee_pitch  */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
+    /* R knee_pitch  */ { 12.5f,  1.84483f,    9.22f },  /* on-robot; manifest 150 / 12 -> 1.60422, 0 */
     /* R ankle_pitch */ { 30.0f,  0.0543190f,  0.0f },  /*  60 / 2,  N^2 231.34 */
 };
