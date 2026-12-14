@@ -105,11 +105,11 @@ const drive_gains_t g_drive_gains[NEXUS_NUM_JOINTS] = {
     /* L hip_pitch   */ { 12.5f,  1.60420f,   0.0f },  /* 150 / 12, N 47     */
     /* L hip_roll    */ { 15.0f,  0.96664f,   0.0f },  /*  60 / 4,  N 26     */
     /* L knee_pitch  */ { 12.5f,  1.60420f,   0.0f },  /* 150 / 12, N 47     */
-    /* L ankle_pitch */ { 25.0f,  0.033510f,  0.0f },  /*  30 / 1.2, N^2 225 */
+    /* L ankle_pitch */ { 25.0f,  0.032591f,  0.0f },  /*  30 / 1.2, N^2 231.34 (15.21) */
     /* R hip_pitch   */ { 12.5f,  1.60420f,   0.0f },  /* 150 / 12, N 47     */
     /* R hip_roll    */ { 15.0f,  0.96664f,   0.0f },  /*  60 / 4,  N 26     */
     /* R knee_pitch  */ { 12.5f,  1.60420f,   0.0f },  /* 150 / 12, N 47     */
-    /* R ankle_pitch */ { 25.0f,  0.033510f,  0.0f },  /*  30 / 1.2, N^2 225 */
+    /* R ankle_pitch */ { 25.0f,  0.032591f,  0.0f },  /*  30 / 1.2, N^2 231.34 (15.21) */
 };
 
 /*
@@ -144,7 +144,8 @@ const uint8_t g_leg_springs[2][2] = {
 };
 
 /*
- * Gear ratio per joint. 47:1 hip pitch and knee, 26:1 hip roll, 15:1 ankle -
+ * Gear ratio per joint. 47:1 hip pitch and knee, 26:1 hip roll, 15.21:1 ankle
+ * (15 until 2026-12-14, when the builder gave the exact ratio) -
  * confirmed on the assembled robot, and the same values the policy trained
  * against (zeus_model.py: N_SEA, N_ROLL, N_ANK = 47, 26, 15).
  *
@@ -193,22 +194,22 @@ const float g_joint_enc_ratio[NEXUS_NUM_JOINTS] = {
     /* L hip_pitch   */  1.0f,
     /* L hip_roll    */  1.0f,
     /* L knee_pitch  */  1.0f,
-    /* L ankle_pitch */ 15.0f,   /* commutation encoder, 15:1 */
+    /* L ankle_pitch */ 15.21f,  /* commutation encoder; 15.21:1 since 2026-12-14 (was 15) */
     /* R hip_pitch   */  1.0f,
     /* R hip_roll    */  1.0f,
     /* R knee_pitch  */  1.0f,
-    /* R ankle_pitch */ 15.0f,   /* commutation encoder, 15:1 (since 2026-11-22) */
+    /* R ankle_pitch */ 15.21f,  /* commutation encoder (since 2026-11-22); 15.21:1 since 12-14 */
 };
 
 const float g_joint_gear[NEXUS_NUM_JOINTS] = {
     /* L hip_pitch   */ 47.0f,
     /* L hip_roll    */ 26.0f,
     /* L knee_pitch  */ 47.0f,
-    /* L ankle_pitch */ 15.0f,
+    /* L ankle_pitch */ 15.21f,  /* the builder's ratio, 2026-12-14 (was 15) */
     /* R hip_pitch   */ 47.0f,
     /* R hip_roll    */ 26.0f,
     /* R knee_pitch  */ 47.0f,
-    /* R ankle_pitch */ 15.0f,
+    /* R ankle_pitch */ 15.21f,
 };
 
 /*
@@ -479,9 +480,9 @@ const drive_gains_t g_policy_gains[NEXUS_NUM_JOINTS] = {
     /* L hip_pitch   */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
     /* L hip_roll    */ { 15.0f,  0.966644f,   0.0f },  /*  60 / 4,  N 26     */
     /* L knee_pitch  */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
-    /* L ankle_pitch */ { 30.0f,  0.0558505f,  0.0f },  /*  60 / 2,  N^2 225  */
+    /* L ankle_pitch */ { 30.0f,  0.0543190f,  0.0f },  /*  60 / 2,  N^2 231.34 */
     /* R hip_pitch   */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
     /* R hip_roll    */ { 15.0f,  0.966644f,   0.0f },  /*  60 / 4,  N 26     */
     /* R knee_pitch  */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
-    /* R ankle_pitch */ { 30.0f,  0.0558505f,  0.0f },  /*  60 / 2,  N^2 225  */
+    /* R ankle_pitch */ { 30.0f,  0.0543190f,  0.0f },  /*  60 / 2,  N^2 231.34 */
 };

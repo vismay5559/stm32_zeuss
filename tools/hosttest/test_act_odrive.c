@@ -36,6 +36,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 static int s_fail;
 
@@ -1447,7 +1448,7 @@ static void test_the_torque_feedforward_reaches_the_wire_in_motor_nm(void)
     float tau[NEXUS_NUM_JOINTS] = { 0 };
     tau[0] = 47.0f;                     /* hip pitch, 47:1 -> 1.000 Nm motor */
     tau[1] = -26.0f;                    /* hip roll,  26:1 -> -1.000 Nm      */
-    tau[3] = 15.0f;                     /* ankle,     15:1 -> 1.000 Nm       */
+    tau[3] = 15.21f;                    /* ankle,  15.21:1 -> 1.000 Nm       */
     act_set_feedforward(vel, tau);
 
     set_all_targets(0.0f);
@@ -1467,7 +1468,7 @@ static void test_the_torque_feedforward_reaches_the_wire_in_motor_nm(void)
 
     const host_can_frame_t *f3 = sent_to(3, CMD_SET_INPUT_POS);
     CHECK(f3 && get_i16(&f3->data[6]) == 1000,
-          "ankle pitch: 15 Nm went out as %d, expected 1000 (15:1)",
+          "ankle pitch: 15.21 Nm went out as %d, expected 1000 (15.21:1)",
           f3 ? get_i16(&f3->data[6]) : 0);
 
     /* A joint given no torque sends none - not a stale neighbour's. */
@@ -1610,22 +1611,23 @@ static void test_the_target_that_went_out_can_be_read_back(void)
 
 static void test_the_left_ankle_motor_encoder_is_scaled_both_ways(void)
 {
-    printf("the left ankle reads its motor encoder: /15 in, x15 out, torque untouched\n");
+    printf("the left ankle reads its motor encoder: /15.21 in, x15.21 out, torque untouched\n");
 
     /*
-     * The left ankle's drive uses its commutation encoder behind a 15:1 box,
-     * so it speaks motor turns. Unscaled, a 10 degree gait command turns that
-     * ankle 0.7 degrees and the estimator sees it 15x bent. Expected values
-     * are written first: the drive says 1.5 motor turns and 3 motor turns/s,
+     * The left ankle's drive uses its commutation encoder behind a 15.21:1
+     * box (15 until 2026-12-14, when the builder gave the exact ratio), so it
+     * speaks motor turns. Unscaled, a 10 degree gait command turns that ankle
+     * 0.7 degrees and the estimator sees it 15x bent. Expected values are
+     * written first: the drive says 1.521 motor turns and 3.042 motor turns/s,
      * the robot must read 0.1 turns and 0.2 turns/s of ankle.
      */
     const int j = NEXUS_J_L_ANKLE_PITCH;
 
-    CHECK(g_joint_enc_ratio[j] == 15.0f,
-          "left ankle encoder ratio is %.1f, stated 15:1 commutation encoder",
+    CHECK(g_joint_enc_ratio[j] == 15.21f,
+          "left ankle encoder ratio is %.2f, stated 15.21:1 commutation encoder",
           (double)g_joint_enc_ratio[j]);
-    CHECK(g_joint_enc_ratio[NEXUS_J_R_ANKLE_PITCH] == 15.0f,
-          "right ankle reads its commutation encoder too since 2026-11-22 (15), is %.1f",
+    CHECK(g_joint_enc_ratio[NEXUS_J_R_ANKLE_PITCH] == 15.21f,
+          "right ankle reads its commutation encoder too since 2026-11-22 (15.21), is %.2f",
           (double)g_joint_enc_ratio[NEXUS_J_R_ANKLE_PITCH]);
     for (int k = 0; k < NEXUS_NUM_JOINTS; k++)
     {
@@ -1638,14 +1640,14 @@ static void test_the_left_ankle_motor_encoder_is_scaled_both_ways(void)
     }
 
     fresh_board();
-    drive_reports_position(j, 1.5f, 3.0f);
+    drive_reports_position(j, 1.521f, 3.042f);
 
     act_telemetry_t t;
     act_get(&t);
     CHECK(NEAR(t.pos[j], 0.1f, 1e-6f),
-          "drive said 1.5 motor turns, robot read %.4f, expected 0.1", (double)t.pos[j]);
+          "drive said 1.521 motor turns, robot read %.4f, expected 0.1", (double)t.pos[j]);
     CHECK(NEAR(t.vel[j], 0.2f, 1e-6f),
-          "drive said 3 motor turns/s, robot read %.4f, expected 0.2", (double)t.vel[j]);
+          "drive said 3.042 motor turns/s, robot read %.4f, expected 0.2", (double)t.vel[j]);
 
     /* Torque is motor torque from every drive; the encoder's shaft does not
        change it. 0.5 motor Nm in must come out as 0.5. */
@@ -1659,7 +1661,8 @@ static void test_the_left_ankle_motor_encoder_is_scaled_both_ways(void)
           "torque came back %.4f, expected the drive's own 0.5", (double)t.torque[j]);
 
     /* Hold where it is, with a velocity hint: the wire must carry motor
-       units - 1.5 turns, and 0.2 x 15 = 3 turns/s = 3000 thousandths. */
+       units - 1.521 turns, and 0.2 x 15.21 = 3.042 turns/s = 3042 thousandths
+       (a count either way: the int16 cast truncates). */
     float vel[NEXUS_NUM_JOINTS] = { 0 };
     float tau[NEXUS_NUM_JOINTS] = { 0 };
     vel[j] = 0.2f;
@@ -1675,11 +1678,11 @@ static void test_the_left_ankle_motor_encoder_is_scaled_both_ways(void)
     CHECK(f != 0, "no position command reached the left ankle");
     if (f)
     {
-        CHECK(NEAR(get_f32(&f->data[0]), 1.5f, 1e-5f),
-              "holding still sent %.4f, expected the drive's own 1.5 motor turns "
+        CHECK(NEAR(get_f32(&f->data[0]), 1.521f, 1e-5f),
+              "holding still sent %.4f, expected the drive's own 1.521 motor turns "
               "- anything else moves the ankle on arming", (double)get_f32(&f->data[0]));
-        CHECK(get_i16(&f->data[4]) == 3000,
-              "velocity hint went out as %d thousandths, expected 3000 (0.2 x 15)",
+        CHECK(abs(get_i16(&f->data[4]) - 3042) <= 1,
+              "velocity hint went out as %d thousandths, expected 3042 (0.2 x 15.21)",
               get_i16(&f->data[4]));
     }
 }
@@ -1689,8 +1692,8 @@ static void test_set_abs_pos_speaks_each_drive_s_own_units_and_never_while_drivi
     printf("Set_Absolute_Position: drive units on the wire, refused while armed\n");
 
     /*
-     * Expected, written first: the left ankle reads its motor through 15:1,
-     * so "this ankle is at 0.1 turns" is 1.5 motor turns on the wire; the
+     * Expected, written first: the left ankle reads its motor through 15.21:1,
+     * so "this ankle is at 0.1 turns" is 1.521 motor turns on the wire; the
      * right hip pitch counts backwards, so 0.1 is -0.1; zero is zero for
      * both. While driving nothing may be sent - a drive told mid-stride that
      * it is somewhere else leaps to make it true.
@@ -1701,8 +1704,8 @@ static void test_set_abs_pos_speaks_each_drive_s_own_units_and_never_while_drivi
     CHECK(act_set_abs_pos(NEXUS_J_L_ANKLE_PITCH, 0.1f) == 1u, "left ankle refused while idle");
     act_tx_pump();
     const host_can_frame_t *f = sent_to(NEXUS_J_L_ANKLE_PITCH, CMD_SET_ABS_POS);
-    CHECK(f && NEAR(get_f32(&f->data[0]), 1.5f, 1e-6f),
-          "left ankle 0.1 turns went out as %.4f, expected 1.5 motor turns",
+    CHECK(f && NEAR(get_f32(&f->data[0]), 1.521f, 1e-5f),
+          "left ankle 0.1 turns went out as %.4f, expected 1.521 motor turns",
           f ? (double)get_f32(&f->data[0]) : -1.0);
 
     host_can_forget_sent();
