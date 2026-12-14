@@ -249,17 +249,29 @@ extern FDCAN_HandleTypeDef hfdcan2;
  * It then holds the target indefinitely, printing once a second. To let go:
  * power the drive down, or reflash (the ROBOT firmware idles every drive).
  */
-#define CANCFG_JOG           0   /* run 2026-12-14: R hip roll zero marked at +22 old, saved */
+#define CANCFG_JOG           0   /* run 2026-12-14 evening: R hip roll +0.83 -> +6.62 deg, released */
 #define JOG_BUS              1u       /* right leg                                   */
-#define JOG_NODE             1u       /* hip PITCH since 12-14 (was 2, the hip roll) */
-#define JOG_JOINT            4        /* NEXUS_J_R_HIP_PITCH, for its gains          */
-#define JOG_TARGET_DEG       (+22.0f)  /* -10 was the wrong way; +15, +20, +22 (builder, 2026-12-14) */
-#define JOG_START_MIN_DEG    (-13.0f)  /* where it may start: around the old zero, */
-#define JOG_START_MAX_DEG    (+25.0f)  /* the -10 tried first, +15, +20, the target */
+#define JOG_NODE             2u       /* hip ROLL again (12-14 evening)             */
+#define JOG_JOINT            5        /* NEXUS_J_R_HIP_ROLL, for its gains           */
+/* Drive turns per joint turn: 26 since the right hip roll reads its MOTOR
+   encoder (2026-12-14). Every angle below is the JOINT's, in the board's frame;
+   the drive is commanded in motor turns. Its g_joint_dir is +1. */
+#define JOG_RATIO            26.0f
+/* The raw reading the frozen-encoder check samples: onboard_encoder0.raw (625)
+   for a motor-encoder joint - its spi_encoder0 (665) is the dead one. */
+#define JOG_RAW_EP           625u
+/* After the hold settles, let go (IDLE) instead of holding for ever: the joint
+   is not backdrivable, so it stays where it was put. */
+#define JOG_RELEASE          1
+#define JOG_TARGET_DEG       (+6.63f)  /* 12-14 evening: where it read after power-up, before an
+                                          accept + BACK TO STANDING took it to 0 - the builder: put
+                                          it back. (Earlier: -10 wrong way, +15, +20, +22 old frame.) */
+#define JOG_START_MIN_DEG    (-3.0f)   /* it reads +0.83 now                        */
+#define JOG_START_MAX_DEG    (+9.0f)   /* ... or the target, after a reset            */
 #define JOG_RAMP_MS          6000u
 /* A small integrator for this move only: P alone stopped 1.5 deg short of -10
    (0.06 Nm motor-side against friction and the leg). Not saved. */
-#define JOG_VEL_INT_GAIN     2.0f
+#define JOG_VEL_INT_GAIN     0.077f   /* the 2.0 of a load-side joint, /26 for motor turns */
 
 /*
  * 1 = once the jog has held its target for JOG_SETTLE_MS, MARK THAT POSE AS
@@ -273,7 +285,7 @@ extern FDCAN_HandleTypeDef hfdcan2;
  * the drive reports now, or nothing is written. The axis goes IDLE before the
  * write: a closed loop whose position jumps 22 deg would chase the jump.
  */
-#define JOG_MARK_ZERO        1
+#define JOG_MARK_ZERO        0   /* NOT this time: only move it back */
 
 /*
  * 1 = MARK ZERO WHERE IT STANDS on drive JOG_BUS/JOG_NODE, no jog, nothing
@@ -1474,7 +1486,7 @@ static void mark_only(void)
 static void jog(void)
 {
     FDCAN_HandleTypeDef *h = (JOG_BUS == 0u) ? &hfdcan1 : &hfdcan2;
-    const float target = JOG_TARGET_DEG / 360.0f;   /* turns, drive frame = board frame */
+    const float target = JOG_TARGET_DEG / 360.0f * JOG_RATIO;   /* drive turns, dir +1 */
     uint32_t id = 0xFFFFFFFFu, load = 0u, raw0u = 0u;
 
     printf("\r\n=== JOG %s (bus %u node %u) to %+.1f deg and HOLD. THIS ARMS THE DRIVE. ===\r\n",
@@ -1491,18 +1503,18 @@ static void jog(void)
 
     /* A live encoder jitters; a frozen one returns the same bits every time. */
     uint32_t same = 0u, got = 0u;
-    (void)sdo_read_u32(h, JOG_NODE, EP_SPI0_RAW, &raw0u);
+    (void)sdo_read_u32(h, JOG_NODE, JOG_RAW_EP, &raw0u);
     for (int i = 0; i < 20; i++)
     {
         uint32_t v = 0u;
-        if (!sdo_read_u32(h, JOG_NODE, EP_SPI0_RAW, &v)) { continue; }
+        if (!sdo_read_u32(h, JOG_NODE, JOG_RAW_EP, &v)) { continue; }
         got++;
         same += (v == raw0u) ? 1u : 0u;
         HAL_Delay(5);
     }
     pump_for(50u);
     float p0  = s_pos[JOG_BUS][JOG_NODE];
-    float p0d = p0 * 360.0f;
+    float p0d = p0 * 360.0f / JOG_RATIO;
     printf("  load_encoder %lu, spi raw %lu reads, %lu identical; now %+.2f deg, axis state %u, error 0x%08lX\r\n",
            (unsigned long)load, (unsigned long)got, (unsigned long)same, (double)p0d,
            (unsigned)s_axis_state[JOG_BUS][JOG_NODE], (unsigned long)s_axis_err[JOG_BUS][JOG_NODE]);
@@ -1547,7 +1559,7 @@ static void jog(void)
         pump_for(10u);
     }
     printf("  closed loop at %+.2f deg; ramping to %+.1f over %.0f s\r\n",
-           (double)(s_pos[JOG_BUS][JOG_NODE] * 360.0f), (double)JOG_TARGET_DEG,
+           (double)(s_pos[JOG_BUS][JOG_NODE] * 360.0f / JOG_RATIO), (double)JOG_TARGET_DEG,
            (double)((float)JOG_RAMP_MS / 1000.0f));
 
     /* Ramp, then hold - checking tracking and state every 2 ms. */
@@ -1555,6 +1567,18 @@ static void jog(void)
     for (;;)
     {
         uint32_t el = HAL_GetTick() - start;
+#if JOG_RELEASE && !JOG_MARK_ZERO
+        if (el >= JOG_RAMP_MS + JOG_SETTLE_MS)
+        {
+            jog_state(h, 1u);                    /* IDLE: let go, it stays put */
+            pump_for(50u);
+            jog_state(h, 1u);
+            pump_for(300u);
+            printf("  RELEASED (IDLE) at %+.2f deg - not backdrivable, it stays there\r\n",
+                   (double)(s_pos[JOG_BUS][JOG_NODE] * 360.0f / JOG_RATIO));
+            return;
+        }
+#endif
 #if JOG_MARK_ZERO
         if (el >= JOG_RAMP_MS + JOG_SETTLE_MS)
         {
@@ -1568,10 +1592,10 @@ static void jog(void)
         pump_for(2u);
 
         float pos = s_pos[JOG_BUS][JOG_NODE];
-        float err = (pos - cmd) * 360.0f;
+        float err = (pos - cmd) * 360.0f / JOG_RATIO;
         if (!(err == err) || fabsf(err) > JOG_ABORT_ERR_DEG)
         {
-            printf("  at %+.2f deg, commanded %+.2f\r\n", (double)(pos * 360.0f), (double)(cmd * 360.0f));
+            printf("  at %+.2f deg, commanded %+.2f\r\n", (double)(pos * 360.0f / JOG_RATIO), (double)(cmd * 360.0f / JOG_RATIO));
             jog_abort(h, "joint lagging the command by more than 4 deg");
             return;
         }
@@ -1586,7 +1610,7 @@ static void jog(void)
         {
             last_print = HAL_GetTick();
             printf("  %s  %+7.2f deg  (commanded %+7.2f, error %+5.2f)  torque est %+6.3f Nm\r\n",
-                   (x < 1.0f) ? "RAMP" : "HOLD", (double)(pos * 360.0f), (double)(cmd * 360.0f),
+                   (x < 1.0f) ? "RAMP" : "HOLD", (double)(pos * 360.0f / JOG_RATIO), (double)(cmd * 360.0f / JOG_RATIO),
                    (double)err, (double)s_tq_est[JOG_BUS][JOG_NODE]);
         }
     }
