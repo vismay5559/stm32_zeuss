@@ -314,6 +314,17 @@ extern FDCAN_HandleTypeDef hfdcan2;
  * through g_joint_enc_ratio 26 (robot_config.c).
  */
 #define CANCFG_RHR_SWITCH    0   /* run 2026-12-14: onboard encoder, offset -0.310328, verified from flash */
+/*
+ * 1 = TELL the right hip roll drive where it really is, for this power-up
+ * only (nothing saved). 2026-12-14: it was left at -7.249 deg (the Pi's joint
+ * memory), past the +/-6.9 deg margin, and powered up one motor turn off at
+ * +6.596. Acts only if the drive reads that one-turn signature to within
+ * 0.4 deg - anything else means something else happened. Set_Absolute_Position
+ * moves the working offset only; the saved offset stays the true zero.
+ */
+#define CANCFG_RHR_SESSION   0   /* run 2026-12-14: +6.625 -> -7.248 deg, session only */
+#define RHR_TRUE_DEG         (-7.249f)
+#define RHR_WRONG_DEG        (-7.249f + 360.0f / 26.0f)
 #define CANCFG_MARK_ONLY     0   /* run 2026-12-14: R hip pitch, offset -0.756 -> +0.173624 */
 #define JOG_SETTLE_MS        3000u
 #define EP_PVM_APPROX_VALID  460u
@@ -1823,6 +1834,42 @@ static void rhr_switch(void)
 }
 #endif
 
+
+#if CANCFG_DUMP && CANCFG_RHR_SESSION
+static void rhr_session(void)
+{
+    const uint8_t n = 2u;
+    uint32_t id = 0xFFFFFFFFu, st = 0u;
+    printf("\r\n=== RIGHT HIP ROLL: set this session's position to %+.3f deg (not saved) ===\r\n",
+           (double)RHR_TRUE_DEG);
+    if ((s_hb_seen[1] & (1u << n)) == 0u || !sdo_read_u32(&hfdcan2, n, EP_NODE_ID, &id) || id != n)
+    {
+        printf("  not answering - nothing done\r\n");
+        return;
+    }
+    (void)sdo_read_u32(&hfdcan2, n, EP_CURRENT_STATE, &st);
+    pump_for(50u);
+    float now_deg = s_pos[1][n] * 360.0f / 26.0f;
+    printf("  drive reads %+.3f deg (joint), state %lu; expected the one-turn reading %+.3f\r\n",
+           (double)now_deg, (unsigned long)(st & 0xFFu), (double)RHR_WRONG_DEG);
+    if ((st & 0xFFu) != 1u) { printf("  not IDLE - nothing done\r\n"); return; }
+    if (!(now_deg == now_deg) || fabsf(now_deg - RHR_WRONG_DEG) > 0.4f)
+    {
+        printf("  not the one-turn signature - NOTHING DONE\r\n");
+        return;
+    }
+    float target = RHR_TRUE_DEG / 360.0f * 26.0f;          /* motor turns, dir +1 */
+    uint8_t z[4]; memcpy(z, &target, 4);
+    tx_classic(&hfdcan2, n, CANCFG_SET_ABS_POS, z, 4u);
+    pump_for(300u);
+    float after = s_pos[1][n] * 360.0f / 26.0f;
+    printf("  Set_Absolute_Position(%+.5f motor turns) -> reads %+.3f deg  %s\r\n",
+           (double)target, (double)after,
+           (fabsf(after - RHR_TRUE_DEG) < 0.1f) ? "OK - BACK TO STANDING now goes to the true zero"
+                                                : "*** DID NOT TAKE ***");
+}
+#endif
+
 void cancfg_run(void)
 {
     /* Listen first: only talk to drives that are actually there. */
@@ -2026,6 +2073,9 @@ void cancfg_run(void)
 #endif
 #if CANCFG_RHR_SWITCH
     rhr_switch();
+#endif
+#if CANCFG_RHR_SESSION
+    rhr_session();
 #endif
     printf("\r\n=== stages done ===\r\n");
     for (;;) { HAL_Delay(1000); }
