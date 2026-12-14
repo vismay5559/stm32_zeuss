@@ -249,7 +249,7 @@ extern FDCAN_HandleTypeDef hfdcan2;
  * It then holds the target indefinitely, printing once a second. To let go:
  * power the drive down, or reflash (the ROBOT firmware idles every drive).
  */
-#define CANCFG_JOG           0   /* run 2026-12-14 evening: R hip roll +0.83 -> +6.62 deg, released */
+#define CANCFG_JOG           0   /* run 2026-12-14 evening: R hip roll +6.62 -> +9.62, released */
 #define JOG_BUS              1u       /* right leg                                   */
 #define JOG_NODE             2u       /* hip ROLL again (12-14 evening)             */
 #define JOG_JOINT            5        /* NEXUS_J_R_HIP_ROLL, for its gains           */
@@ -263,11 +263,11 @@ extern FDCAN_HandleTypeDef hfdcan2;
 /* After the hold settles, let go (IDLE) instead of holding for ever: the joint
    is not backdrivable, so it stays where it was put. */
 #define JOG_RELEASE          1
-#define JOG_TARGET_DEG       (+6.63f)  /* 12-14 evening: where it read after power-up, before an
+#define JOG_TARGET_DEG       (+9.63f)  /* 12-14 evening: where it read after power-up, before an
                                           accept + BACK TO STANDING took it to 0 - the builder: put
                                           it back. (Earlier: -10 wrong way, +15, +20, +22 old frame.) */
-#define JOG_START_MIN_DEG    (-3.0f)   /* it reads +0.83 now                        */
-#define JOG_START_MAX_DEG    (+9.0f)   /* ... or the target, after a reset            */
+#define JOG_START_MIN_DEG    (+3.0f)   /* it reads +6.62 now                        */
+#define JOG_START_MAX_DEG    (+12.0f)  /* ... or the target, after a reset            */
 #define JOG_RAMP_MS          6000u
 /* A small integrator for this move only: P alone stopped 1.5 deg short of -10
    (0.06 Nm motor-side against friction and the leg). Not saved. */
