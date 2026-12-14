@@ -4,6 +4,11 @@
 #include <math.h>
 #include <string.h>
 
+/* Past these the filter has lost track - see the sanity check in
+   fusion_tick. Real BNO085 biases are ~0.1 m/s^2 and ~0.003 rad/s. */
+#define FUSION_MAX_ACCEL_BIAS   2.0f     /* m/s^2 */
+#define FUSION_MAX_GYRO_BIAS    0.05f    /* rad/s, ~2.9 deg/s */
+
 /* ===================================================================== */
 /*  ROBOT WIRING                                                          */
 /* ===================================================================== */
@@ -529,6 +534,26 @@ static void update_status(void)
         for (int i = 0; i < 3; i++)
         {
             if (isnan((float)s_f.d[k][i])) { sane = 0; }
+        }
+    }
+
+    /*
+     * The bias estimates must stay physical. 2026-12-14 on the robot: standing
+     * upright, IMU reading 1.6 deg of tilt, the filter reported OK with 78 deg
+     * of tilt, an accelerometer bias of (9.8, -1.1, 8.4) m/s^2 and a gyro bias
+     * of 0.47 rad/s - its orientation had been knocked off (most likely by the
+     * IMU's wedged start-up) and the barely-observable bias states soaked up
+     * the difference, so nothing above caught it and the arm guard refused a
+     * robot standing straight. A real BNO085's calibrated bias is ~0.1 m/s^2
+     * and ~0.003 rad/s (measured still, 2026-11-30): anything near these
+     * limits is a filter that has lost track, not a sensor. Start over.
+     */
+    for (int i = 0; i < 3; i++)
+    {
+        if (!(fabsf((float)s_f.ba[i]) < FUSION_MAX_ACCEL_BIAS) ||
+            !(fabsf((float)s_f.bg[i]) < FUSION_MAX_GYRO_BIAS))
+        {
+            sane = 0;
         }
     }
 
