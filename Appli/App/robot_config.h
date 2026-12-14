@@ -362,6 +362,14 @@ extern const float g_policy_stand_turns[NEXUS_NUM_JOINTS];
    something is broken, not that the policy reached far. */
 extern const joint_limit_t g_policy_joint_limit[NEXUS_NUM_JOINTS];
 
+/*
+ * The envelope a BACK TO STANDING out of idle works in (safety.c,
+ * safety_joint_limits while a partial / RETURN arm is set): anywhere these
+ * legs can physically be. A return only ever ramps toward zero from where
+ * the joints are, so it must be allowed to START wherever they are.
+ */
+extern const joint_limit_t g_recover_joint_limit[NEXUS_NUM_JOINTS];
+
 /* The policy's trained PD as ODrive gains, no integrator. The stored gait keeps
    g_drive_gains and whatever the Pi pushes; policy mode always arms with these. */
 extern const drive_gains_t g_policy_gains[NEXUS_NUM_JOINTS];

@@ -601,6 +601,44 @@ static void test_partial_arm_drops_stragglers(void)
 }
 
 /*
+ * 2026-12-14: the robot crouched to knees 77 / 60 deg, ankles -52, outside
+ * the stored gait's envelope (knee <= 53, ankle >= -39). A BACK TO STANDING
+ * out of idle must start from THERE - it only moves toward zero - so its arm
+ * (safety_partial_arm) works in g_recover_joint_limit. Every other arm keeps
+ * refusing the same pose. Failing the first half means a crouched robot can
+ * only be stood up by hand; failing the second means the gait envelope
+ * stopped guarding anything.
+ */
+static void test_return_starts_from_a_crouch(void)
+{
+    printf("BACK TO STANDING arms from a crouch the gait envelope refuses\n");
+
+    float t[NEXUS_NUM_JOINTS];
+    for (int partial = 1; partial >= 0; partial--)
+    {
+        safety_init();
+        memset(s_ref, 0, sizeof(s_ref));
+        s_ref[2] = 77.0f / 360.0f;            /* left knee */
+        s_ref[3] = -52.0f / 360.0f;           /* left ankle */
+        s_seq = 0;
+        s_closed_loop = 1;
+        safety_tick(0);
+        safety_partial_arm((uint8_t)partial);
+        nexus_cmd_t c = make_cmd(0.0f, NEXUS_CMD_ENABLE | NEXUS_CMD_RETURN);
+        uint8_t ok = safety_accept_command(&c, s_ref, t);
+        if (partial)
+        {
+            CHECK(ok == 1u, "a return from knee 77 / ankle -52 was refused - the robot cannot stand up");
+        }
+        else
+        {
+            CHECK(ok == 0u, "a non-return arm accepted knee 77 deg, outside the gait envelope");
+        }
+    }
+    safety_partial_arm(0);
+}
+
+/*
  * The residual is a correction, not a trajectory.
  *
  * Two separate bounds, and both matter. A policy that emits a large value must
@@ -744,6 +782,7 @@ int main(void)
     test_arms_the_drives_before_commanding();
     test_drives_that_never_arm_fault();
     test_partial_arm_drops_stragglers();
+    test_return_starts_from_a_crouch();
     test_residual_bounds();
     test_policy_mode();
 

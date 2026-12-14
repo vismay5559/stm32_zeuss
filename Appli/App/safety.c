@@ -160,6 +160,13 @@ void safety_partial_arm(uint8_t on)
 
 const joint_limit_t *safety_joint_limits(void)
 {
+    /* A BACK TO STANDING out of idle starts wherever the legs are - see
+       g_recover_joint_limit. s_partial is set for exactly those arms, and
+       stays set until the next command while disarmed. */
+    if (s_partial)
+    {
+        return g_recover_joint_limit;
+    }
     return s_policy ? g_policy_joint_limit : g_joint_limit;
 }
 

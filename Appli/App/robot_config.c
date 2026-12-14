@@ -464,6 +464,27 @@ const float g_policy_stand_turns[NEXUS_NUM_JOINTS] = {
  */
 #define DEG_T(d)  ((d) / 360.0f)
 
+/*
+ * 2026-12-14: the robot sank into a crouch - knees 77 and 60 deg, ankles -52
+ * and -50 - and every BACK TO STANDING stopped at once. From idle the arm
+ * starts at the nearest point INSIDE the envelope, and the stored gait's
+ * knee range ends at 53 deg: the knee was told 51 while it sat at 77, could
+ * not jump there under the robot's weight, and the Pi's jam watch stopped it
+ * - correctly - every time. A return moves toward zero only, so it works in
+ * this envelope instead: wider than any joint here can go, so it starts
+ * where the leg IS. Still bounded, so garbage is still refused.
+ */
+const joint_limit_t g_recover_joint_limit[NEXUS_NUM_JOINTS] = {
+    /* L hip_pitch   */ { DEG_T(-60.0f), DEG_T(+60.0f) },
+    /* L hip_roll    */ { DEG_T(-30.0f), DEG_T(+30.0f) },
+    /* L knee_pitch  */ { DEG_T(-15.0f), DEG_T(+120.0f) },
+    /* L ankle_pitch */ { DEG_T(-65.0f), DEG_T(+45.0f) },
+    /* R hip_pitch   */ { DEG_T(-60.0f), DEG_T(+60.0f) },
+    /* R hip_roll    */ { DEG_T(-30.0f), DEG_T(+30.0f) },
+    /* R knee_pitch  */ { DEG_T(-15.0f), DEG_T(+120.0f) },
+    /* R ankle_pitch */ { DEG_T(-65.0f), DEG_T(+45.0f) },
+};
+
 const joint_limit_t g_policy_joint_limit[NEXUS_NUM_JOINTS] = {
     /* L hip_pitch   */ { DEG_T(-47.0f), DEG_T(+47.0f) },
     /* L hip_roll    */ { DEG_T(-47.0f), DEG_T(+47.0f) },
