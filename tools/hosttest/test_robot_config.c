@@ -503,23 +503,17 @@ static void test_policy_mode_matches_its_manifest(void)
               "joint %d: policy envelope %+.4f .. %+.4f is wider than any joint here",
               j, (double)L->min_turns, (double)L->max_turns);
 
-        /* gains: pos = KP / KD, vel = KD 2pi / M, M = gear x encoder ratio -
-           except hip pitch and knee, on the gains tuned on the robot since
-           2026-12-14 (robot_config.c says why): vel 1.84483, integrator 9.22.
-           A failure here is a policy gain that changed without anyone
-           deciding it. */
-        const int onrobot = (j % 4 == 0) || (j % 4 == 2);
+        /* gains: pos = KP / KD, vel = KD 2pi / M, M = gear x encoder ratio */
         float M = g_joint_gear[j] * g_joint_enc_ratio[j];
-        float pos = kp[c] / kd[c], vel = onrobot ? 1.84483f : kd[c] * 6.28318530718f / M;
+        float pos = kp[c] / kd[c], vel = kd[c] * 6.28318530718f / M;
         CHECK(fabsf(g_policy_gains[j].pos_gain - pos) < 1e-4f * pos,
               "joint %d: policy pos_gain %.5f, KP/KD is %.5f",
               j, (double)g_policy_gains[j].pos_gain, (double)pos);
         CHECK(fabsf(g_policy_gains[j].vel_gain - vel) < 1e-4f * vel,
               "joint %d: policy vel_gain %.6f, KD 2pi/M is %.6f",
               j, (double)g_policy_gains[j].vel_gain, (double)vel);
-        CHECK(g_policy_gains[j].vel_int_gain == (onrobot ? 9.22f : 0.0f),
-              "joint %d: policy integrator %.3f, expected %.2f", j,
-              (double)g_policy_gains[j].vel_int_gain, onrobot ? 9.22 : 0.0);
+        CHECK(g_policy_gains[j].vel_int_gain == 0.0f,
+              "joint %d: policy mode has an integrator; training had none", j);
     }
 
     /* The sole is flat standing: hip + knee + ankle = 0 on each leg. */
