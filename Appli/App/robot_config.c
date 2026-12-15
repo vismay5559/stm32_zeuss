@@ -509,7 +509,16 @@ const joint_limit_t g_policy_joint_limit[NEXUS_NUM_JOINTS] = {
  * STANDING on g_drive_gains (vel 0.0326). The left ankle's drive train has
  * more give, and the trained KD 2 (vel 0.0543) drives it into oscillation.
  * Its vel_gain is 0.037 (KD 1.36; pos_gain kept, so KP 41 against the
- * trained 60). The right ankle keeps the trained values.
+ * trained 60).
+ *
+ * RIGHT ANKLE, same day, an hour later: it buzzed too, differently - 125-130 Hz,
+ * 90-170 deg/s RMS, torque swinging +/-0.3 Nm - and only once it had settled
+ * onto its target with the torque near zero (t 21-46 s of a 37 s hold; the
+ * first 12 s, preloaded at -0.1 Nm, it sat at 1.3-1.9 deg/s). At zero load the
+ * gear sits in its lash and the motor sees only its own inertia, so the same
+ * vel_gain is a much faster loop. The left ankle on 0.037 sat at 0.8-1.0 deg/s
+ * through the same hold at the same near-zero torque, so both ankles now run
+ * 0.037.
  *
  * Only the ankle differs from g_drive_gains: 60 / 2 against z1's 30 / 1.2.
  * Training raised it (zeus_pure_env.py: at 30 the ankles were barely stiffer
@@ -520,9 +529,9 @@ const drive_gains_t g_policy_gains[NEXUS_NUM_JOINTS] = {
     /* L hip_pitch   */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
     /* L hip_roll    */ { 15.0f,  0.966644f,   0.0f },  /*  60 / 4,  N 26     */
     /* L knee_pitch  */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
-    /* L ankle_pitch */ { 30.0f,  0.0370000f,  0.0f },  /*  LEFT ONLY: KD 1.36 (trained 2 -> 0.0543190), see above */
+    /* L ankle_pitch */ { 30.0f,  0.0370000f,  0.0f },  /*  KD 1.36 (trained 2 -> 0.0543190), see above */
     /* R hip_pitch   */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
     /* R hip_roll    */ { 15.0f,  0.0371786f,  0.0f },  /*  60 / 4,  N^2 676 (motor encoder) */
     /* R knee_pitch  */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
-    /* R ankle_pitch */ { 30.0f,  0.0543190f,  0.0f },  /*  60 / 2,  N^2 231.34 */
+    /* R ankle_pitch */ { 30.0f,  0.0370000f,  0.0f },  /*  KD 1.36 (trained 2 -> 0.0543190), see above */
 };

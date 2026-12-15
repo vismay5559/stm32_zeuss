@@ -506,10 +506,11 @@ static void test_policy_mode_matches_its_manifest(void)
         /* gains: pos = KP / KD, vel = KD 2pi / M, M = gear x encoder ratio */
         float M = g_joint_gear[j] * g_joint_enc_ratio[j];
         float pos = kp[c] / kd[c], vel = kd[c] * 6.28318530718f / M;
-        /* The left ankle buzzed at 25 Hz on the trained KD (2026-12-15) and
-           runs vel_gain 0.037 - robot_config.c says why. Every other joint is
-           the manifest's; a failure here is a gain that changed by accident. */
-        if (j == NEXUS_J_L_ANKLE_PITCH)
+        /* Both ankles buzzed on the trained KD (2026-12-15: left at 25 Hz,
+           right at 130 Hz once unloaded) and run vel_gain 0.037 -
+           robot_config.c says why. Every other joint is the manifest's; a
+           failure here is a gain that changed by accident. */
+        if (j == NEXUS_J_L_ANKLE_PITCH || j == NEXUS_J_R_ANKLE_PITCH)
         {
             vel = 0.037f;
         }
