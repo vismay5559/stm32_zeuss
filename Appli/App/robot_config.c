@@ -503,6 +503,14 @@ const joint_limit_t g_policy_joint_limit[NEXUS_NUM_JOINTS] = {
  * encoder and its square for the ankles' motor-side one. No integrator:
  * training had none.
  *
+ * LEFT ANKLE, 2026-12-15: in the policy hold it buzzed - a 25 Hz limit cycle,
+ * 2.4 deg peak to peak, ~128 deg/s, torque swinging +/-0.2 Nm - while the right
+ * ankle on the same gains sat still (1.2 deg/s), and both were quiet in BACK TO
+ * STANDING on g_drive_gains (vel 0.0326). The left ankle's drive train has
+ * more give, and the trained KD 2 (vel 0.0543) drives it into oscillation.
+ * Its vel_gain is 0.037 (KD 1.36; pos_gain kept, so KP 41 against the
+ * trained 60). The right ankle keeps the trained values.
+ *
  * Only the ankle differs from g_drive_gains: 60 / 2 against z1's 30 / 1.2.
  * Training raised it (zeus_pure_env.py: at 30 the ankles were barely stiffer
  * than gravity's pull, and the robot leaned 17 deg in 3 s at zero action).
@@ -512,7 +520,7 @@ const drive_gains_t g_policy_gains[NEXUS_NUM_JOINTS] = {
     /* L hip_pitch   */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
     /* L hip_roll    */ { 15.0f,  0.966644f,   0.0f },  /*  60 / 4,  N 26     */
     /* L knee_pitch  */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
-    /* L ankle_pitch */ { 30.0f,  0.0543190f,  0.0f },  /*  60 / 2,  N^2 231.34 */
+    /* L ankle_pitch */ { 30.0f,  0.0370000f,  0.0f },  /*  LEFT ONLY: KD 1.36 (trained 2 -> 0.0543190), see above */
     /* R hip_pitch   */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
     /* R hip_roll    */ { 15.0f,  0.0371786f,  0.0f },  /*  60 / 4,  N^2 676 (motor encoder) */
     /* R knee_pitch  */ { 12.5f,  1.60422f,    0.0f },  /* 150 / 12, N 47     */
