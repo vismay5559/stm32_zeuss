@@ -277,6 +277,13 @@ const joint_limit_t g_joint_limit[NEXUS_NUM_JOINTS] = {
  * drifted 8-21 counts (0.2-0.5 deg) and were re-zeroed with it. Each value is
  * the median of 18 one-second SENSORS-mode readings that day.
  *
+ * RIGHT KNEE RE-ZEROED 2026-12-16: 6025 -> 11493. The builder rebuilt the
+ * right knee actuator (its gearbox slipped in the 12-15 walk) and the magnet
+ * came back 5467 counts (120 deg) from the old zero, so ROBOT mode rejected
+ * every reading: spring_angle[3] exactly 0.0 and enc_valid = 7 (bit 3 clear).
+ * SENSORS mode showed the chip fine: 50/50 good, AGC 131, raw 11492-11496
+ * over 17 one-second readings with the leg unloaded. 11493 is their median.
+ *
  * SIGNS, measured 2026-11-23 by hand: drives idle, so the non-backdrivable
  * gearboxes hold the motor side and a push on the foot winds only the spring.
  * Each foot pushed backward (positive hip pitch in the URDF: the leg swings
@@ -295,7 +302,7 @@ const spring_enc_cal_t g_spring_enc[NEXUS_NUM_ENCODERS] = {
     /* L hip   (PF1)  */ { 13565u, 1.0f },   /* was 13586; 2026-12-14 */
     /* L knee  (PD15) */ {  6665u, 1.0f },   /* was 6675 (9411 until 12-06); 2026-12-14 */
     /* R hip   (PD14) */ {  4912u, -1.0f },  /* was 7730 - 62 deg off; 2026-12-14 */
-    /* R knee  (PF5)  */ {  6025u, -1.0f },  /* was 6033; 2026-12-14 */
+    /* R knee  (PF5)  */ { 11493u, -1.0f },  /* was 6025 - 120 deg off after the rebuild; 2026-12-16 */
 };
 
 #define ENC_COUNTS       16384u          /* AS5047P is 14-bit over a full turn */
