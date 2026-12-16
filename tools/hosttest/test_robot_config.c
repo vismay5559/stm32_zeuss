@@ -387,7 +387,7 @@ static void test_the_imu_mounting_is_one_rotation_written_twice(void)
     /* The two positions the table was built from (2026-11-28): standing
        straight must read upright, and the robot tipped FORWARD on its flat
        feet must read as PITCH, nose down (+), and no roll at all. */
-    const float g_chip[3] = { -4.4278f, -0.0375f, 9.3835f };   /* level, 20261214_1305 */
+    const float g_chip[3] = { -3.3853f, 0.0029f, 9.4983f };   /* level, 2026-12-16 14:22 IST (zeus_20261216_141248.flt 566-598 s) */
     float g[3];
     for (int r = 0; r < 3; r++)
     {
@@ -395,7 +395,7 @@ static void test_the_imu_mounting_is_one_rotation_written_twice(void)
     }
     float roll  = atan2f(g[1], g[2]) * 57.29578f;
     float pitch = atan2f(-g[0], sqrtf(g[1] * g[1] + g[2] * g[2])) * 57.29578f;
-    CHECK(fabsf(roll - (+1.00f)) < 0.1f && fabsf(pitch - (-1.00f)) < 0.1f,
+    CHECK(fabsf(roll - (+0.00f)) < 0.1f && fabsf(pitch - (+0.00f)) < 0.1f,
           "standing straight reads roll %.2f pitch %.2f deg, not what the level read (the CHECK)",
           (double)roll, (double)pitch);
 
@@ -417,7 +417,7 @@ static void test_the_imu_mounting_is_one_rotation_written_twice(void)
        (12-04) - this tipped-forward vector is from the OLD mount, so its
        reading here only pins the table; the tip test on the robot is what
        proves the axes now. */
-    CHECK(fabsf(roll - (-20.53f)) < 0.1f && fabsf(pitch - (+14.04f)) < 0.2f,
+    CHECK(fabsf(roll - (-16.02f)) < 0.1f && fabsf(pitch - (+15.43f)) < 0.2f,
           "tipped forward reads roll %.2f pitch %.2f, not what the levelled table "
           "predicts (the values in this CHECK)", (double)roll, (double)pitch);
 
