@@ -300,7 +300,7 @@ const joint_limit_t g_joint_limit[NEXUS_NUM_JOINTS] = {
  */
 const spring_enc_cal_t g_spring_enc[NEXUS_NUM_ENCODERS] = {
     /* L hip   (PF1)  */ { 13565u, 1.0f },   /* was 13586; 2026-12-14 */
-    /* L knee  (PD15) */ {  6665u, 1.0f },   /* was 6675 (9411 until 12-06); 2026-12-14 */
+    /* L knee  (PD15) */ {  9389u, 1.0f },   /* was 6665 - 60 deg off after the gearbox swap; 2026-12-19 */
     /* R hip   (PD14) */ {  4912u, -1.0f },  /* was 7730 - 62 deg off; 2026-12-14 */
     /* R knee  (PF5)  */ { 11493u, -1.0f },  /* was 6025 - 120 deg off after the rebuild; 2026-12-16 */
 };
