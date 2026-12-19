@@ -1894,6 +1894,99 @@ static void rhr_session(void)
 }
 #endif
 
+/*
+ * 1 = RE-ZERO the right hip roll so that where it stands now reads
+ * RHZ_TARGET_DEG, and SAVE. 2026-12-19: after the left knee rebuild it powered
+ * up reading -6.35 deg while the Pi's joint memory had +2.21 deg - 8.56 deg
+ * apart, not the 13.85 deg of a whole motor turn. The builder chose to trust
+ * the last-seen angle: the joint is non-backdrivable and was not moved, so the
+ * drive's zero is what shifted.
+ *
+ * Only config.offset changes (position = onboard raw + config.offset on this
+ * drive - see rhr_switch); every other flag stays. Refuses unless IDLE and
+ * reading RHZ_EXPECT_DEG to within 0.5 deg, i.e. the leg has not moved since
+ * that reading. The new zero must stay within +/-6.9 deg of where the joint
+ * powers up, or approx_init_pos picks the wrong motor turn - +2.21 is.
+ */
+#define CANCFG_RHR_REZERO    0   /* run 2026-12-19: -6.348 -> +2.214 deg, offset -0.250581 -> +0.367779, verified from flash */
+#define RHZ_EXPECT_DEG       (-6.35f)
+#define RHZ_TARGET_DEG       (+2.214f)
+#if CANCFG_DUMP && CANCFG_RHR_REZERO
+static float rz_f(uint8_t node, uint16_t ep)
+{
+    uint32_t v = 0u; float f;
+    if (!sdo_read_u32(&hfdcan2, node, ep, &v)) { return NAN; }
+    memcpy(&f, &v, 4); return f;
+}
+static void rhr_rezero(void)
+{
+    const uint8_t n = 2u;
+    uint32_t id = 0xFFFFFFFFu, st = 0u;
+    printf("\r\n=== RIGHT HIP ROLL: re-zero so here reads %+.3f deg, and save. Nothing moves. ===\r\n",
+           (double)RHZ_TARGET_DEG);
+    if ((s_hb_seen[1] & (1u << n)) == 0u || !sdo_read_u32(&hfdcan2, n, EP_NODE_ID, &id) || id != n)
+    {
+        printf("  not answering - nothing done\r\n");
+        return;
+    }
+    (void)sdo_read_u32(&hfdcan2, n, EP_CURRENT_STATE, &st);
+    float pos = rz_f(n, 234u), off = rz_f(n, 459u);
+    float deg = pos * 360.0f / 26.0f;
+    printf("  reads %+.5f motor turns = %+.3f deg joint, offset %+.6f, state %lu\r\n",
+           (double)pos, (double)deg, (double)off, (unsigned long)(st & 0xFFu));
+    if ((st & 0xFFu) != 1u) { printf("  not IDLE - NOTHING WRITTEN\r\n"); return; }
+    if (!(deg == deg) || !(off == off))
+    {
+        printf("  unreadable - NOTHING WRITTEN\r\n");
+        return;
+    }
+    if (fabsf(deg - RHZ_TARGET_DEG) < 0.1f)
+    {
+        printf("  already reads the target - nothing written\r\n");
+        return;
+    }
+    if (fabsf(deg - RHZ_EXPECT_DEG) > 0.5f)
+    {
+        printf("  expected %+.2f deg - the joint moved or something else changed. NOTHING WRITTEN\r\n",
+               (double)RHZ_EXPECT_DEG);
+        return;
+    }
+    float add = (RHZ_TARGET_DEG - deg) / 360.0f * 26.0f;
+    float nw = off + add;
+    printf("  offset %+.6f -> %+.6f (%+.5f motor turns)\r\n", (double)off, (double)nw, (double)add);
+    uint32_t u; memcpy(&u, &nw, 4);
+    (void)sdo_write_u32(&hfdcan2, n, 459u, u);
+    pump_for(100u);
+    if (fabsf(rz_f(n, 459u) - nw) > 1e-6f)
+    {
+        printf("  *** offset did not read back - NOT SAVED ***\r\n");
+        return;
+    }
+    uint8_t d[8] = { 0 };
+    d[0] = SDO_OP_WRITE;
+    d[1] = (uint8_t)(EP_SAVE_CONFIG & 0xFFu);
+    d[2] = (uint8_t)(EP_SAVE_CONFIG >> 8);
+    tx_classic(&hfdcan2, n, CANCFG_RX_SDO, d, 8u);
+    printf("  saving");
+    pump_for(300u);
+    s_hb_seen[1] &= ~(1u << n);
+    uint32_t waited = 0u;
+    while ((s_hb_seen[1] & (1u << n)) == 0u && waited < 20000u) { pump_for(100u); waited += 100u; }
+    if ((s_hb_seen[1] & (1u << n)) == 0u)
+    {
+        printf(" - NO HEARTBEAT after %lu ms. Power-cycle the motor power, then reset the board:\r\n"
+               "  it then reads the target and this stage writes nothing.\r\n", (unsigned long)waited);
+        return;
+    }
+    printf(" - back after %lu ms\r\n", (unsigned long)waited);
+    pump_for(1000u);
+    pos = rz_f(n, 234u);
+    deg = pos * 360.0f / 26.0f;
+    printf("  from flash: offset %+.6f, reads %+.3f deg  %s\r\n", (double)rz_f(n, 459u), (double)deg,
+           (fabsf(deg - RHZ_TARGET_DEG) < 0.1f) ? "OK" : "*** NOT THE TARGET - check before arming ***");
+}
+#endif
+
 void cancfg_run(void)
 {
     /* Listen first: only talk to drives that are actually there. */
@@ -2100,6 +2193,9 @@ void cancfg_run(void)
 #endif
 #if CANCFG_RHR_SESSION
     rhr_session();
+#endif
+#if CANCFG_RHR_REZERO
+    rhr_rezero();
 #endif
     printf("\r\n=== stages done ===\r\n");
     for (;;) { HAL_Delay(1000); }
