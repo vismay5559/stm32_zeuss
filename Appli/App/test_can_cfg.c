@@ -1908,9 +1908,9 @@ static void rhr_session(void)
  * that reading. The new zero must stay within +/-6.9 deg of where the joint
  * powers up, or approx_init_pos picks the wrong motor turn - +2.21 is.
  */
-#define CANCFG_RHR_REZERO    0   /* run 2026-12-19: -6.348 -> +2.214 deg, offset -0.250581 -> +0.367779, verified from flash */
-#define RHZ_EXPECT_DEG       (-6.35f)
-#define RHZ_TARGET_DEG       (+2.214f)
+#define CANCFG_RHR_REZERO    0   /* run 2026-12-19 twice: -6.348 -> +2.214 (offset +0.367779), then +0.828 -> -5.000 (offset -0.053148), both verified from flash */
+#define RHZ_EXPECT_DEG       (+0.826f)   /* 2026-12-19 second run; first: -6.35 */
+#define RHZ_TARGET_DEG       (-5.0f)     /* builder: foot 5 deg OUT, idle; first: +2.214 */
 #if CANCFG_DUMP && CANCFG_RHR_REZERO
 static float rz_f(uint8_t node, uint16_t ep)
 {
