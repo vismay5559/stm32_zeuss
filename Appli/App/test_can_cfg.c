@@ -159,6 +159,18 @@ extern FDCAN_HandleTypeDef hfdcan2;
 #define CANCFG_FIX_ERROR_RATE 0   /* done 2026-11-25: all 8 drives 0.700 read back, saved */
 #define EP_SPI0_MAX_ERROR_RATE 673u
 #define ENC_MAX_ERROR_RATE     0.7f
+
+/*
+ * 1 = the RIGHT HIP PITCH only (bus 1, node 1): print its spi_encoder0
+ * max_error_rate and n_errors, and if the rate is not already RHP_ERROR_RATE,
+ * write it, read it back and save. Asked for 2026-12-21: after the 12-20
+ * re-zero that drive stopped reporting a position (NaN on the Pi) and the
+ * builder sees its encoder erroring. A bigger tolerance only lets a noisy
+ * encoder keep its estimate; it does not make the reads any better.
+ * After the save the drive goes quiet until motor power is cycled.
+ */
+#define CANCFG_RHP_ERROR_RATE 0   /* run 2026-12-21 01:05: 0.700 -> 0.900, read back, saved. Its encoder is NOT answering: raw frozen at 0, n_errors 1.86M in 7.5 min (every read) */
+#define RHP_ERROR_RATE        0.9f
 #define EP_VEL_LIMIT     396u
 #define ANKLE_VEL_LIMIT  40.0f
 #define EP_CONTROL_MODE  389u
@@ -2168,6 +2180,54 @@ void cancfg_run(void)
             }
         }
         printf("\r\n=== error rate done: switch MOTOR POWER off and on, then run the dump to confirm ===\r\n");
+    }
+#endif
+#if CANCFG_RHP_ERROR_RATE
+    {
+        const uint8_t bus = 1u, node = 1u;          /* right hip pitch */
+        FDCAN_HandleTypeDef *h = &hfdcan2;
+        float want_f = RHP_ERROR_RATE;
+        uint32_t want, id = 0xFFFFFFFFu, v0 = 0u, v1 = 0u, nerr = 0u;
+        memcpy(&want, &want_f, sizeof(want));
+        printf("\r\n=== %s: spi_encoder0 max_error_rate -> %.2f. Nothing is armed. ===\r\n",
+               s_joint[bus][node - 1u], (double)RHP_ERROR_RATE);
+        if ((s_hb_seen[bus] & (1u << node)) == 0u || !sdo_read_u32(h, node, EP_NODE_ID, &id)
+            || id != node || !sdo_read_u32(h, node, EP_SPI0_MAX_ERROR_RATE, &v0))
+        {
+            printf("    cannot read it (no heartbeat or no SDO reply) - nothing written\r\n");
+        }
+        else
+        {
+            float a0, a1;
+            memcpy(&a0, &v0, 4);
+            (void)sdo_read_u32(h, node, 668u, &nerr);
+            printf("    now: max_error_rate %.3f, n_errors %lu since power-on\r\n",
+                   (double)a0, (unsigned long)nerr);
+            if (v0 == want)
+            {
+                printf("    already %.2f - nothing written, nothing saved\r\n", (double)RHP_ERROR_RATE);
+            }
+            else
+            {
+                (void)sdo_write_u32(h, node, EP_SPI0_MAX_ERROR_RATE, want);
+                if (!sdo_read_u32(h, node, EP_SPI0_MAX_ERROR_RATE, &v1) || v1 != want)
+                {
+                    printf("    *** DID NOT TAKE - not saved ***\r\n");
+                }
+                else
+                {
+                    memcpy(&a1, &v1, 4);
+                    printf("    %.3f -> %.3f, read back ok\r\n", (double)a0, (double)a1);
+                    uint8_t d[8] = { 0 };
+                    d[0] = SDO_OP_WRITE;
+                    d[1] = (uint8_t)(EP_SAVE_CONFIG & 0xFFu);
+                    d[2] = (uint8_t)(EP_SAVE_CONFIG >> 8);
+                    tx_classic(h, node, CANCFG_RX_SDO, d, 8u);
+                    pump_for(300u);
+                    printf("    save sent - switch MOTOR POWER off and on\r\n");
+                }
+            }
+        }
     }
 #endif
 #if CANCFG_FIX_MODES
