@@ -418,16 +418,22 @@ float robot_spring_deflection(uint8_t enc_index, uint16_t raw_counts)
  * pitch -1.46, roll -4.63 deg; turned by the smallest rotation that reads it
  * as the level did. Chip gravity
  * then: (-3.3853, 0.0029, 9.4983) m/s^2.
+ *
+ * LEVELLED 20261221_113346 against a level on the torso reading pitch +0.0,
+ * roll +0.0 deg (zeus imu-level, tools/imu_level.py): the old table read that as
+ * pitch +1.48, roll -1.69 deg; turned by the smallest rotation that reads it
+ * as the level did. Chip gravity
+ * then: (-3.0860, -0.2676, 9.5042) m/s^2.
  */
 const float g_imu_mount_R[9] = {
-    +0.0398819f, +0.9991077f, +0.0139065f,
-    -0.9411141f, +0.0422360f, -0.3354408f,
-    -0.3357289f, +0.0002903f, +0.9419586f,
+    +0.0315523f, +0.9987654f, +0.0383706f,
+    -0.9506307f, +0.0418449f, -0.3074906f,
+    -0.3087166f, -0.0267744f, +0.9507771f,
 };
 
 /* R_chip_body = R^T as (w, x, y, z). test_robot_config.c checks it against
    the matrix. */
-const float g_imu_mount_q[4] = { +0.7113502f, -0.1179908f, -0.1228774f, +0.6818799f };
+const float g_imu_mount_q[4] = { +0.7113674f, -0.0986537f, -0.1219789f, +0.6850877f };
 
 /* ===================================================================== */
 /*  Policy mode - see robot_config.h. Every number from the policy's     */
